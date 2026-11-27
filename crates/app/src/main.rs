@@ -1,89 +1,61 @@
-//! `FindIt.exe` — Native Windows 11 lightweight instant file search GUI & System Tray app.
+//! `FindIt.exe` — 2026 Native Windows 11 Fluent Instant File Search & System Tray App.
 //!
-//! Features:
-//! - Pure Win32 + `SysListView32` (`LVS_OWNERDATA`, handles 1,000,000+ rows smoothly)
 //! - Zero Electron, zero WebView2, zero external crates, static CRT (`+crt-static`)
-//! - Native Windows 11 Dark & Light mode + Per-Monitor v2 HiDPI
-//! - System Tray icon + instant global hotkey (`Alt+Space`, fallback `Ctrl+Alt+F`)
-//! - Instant search-as-you-type, sortable columns, double-click to open, Explorer context menu
+//! - Custom 2026 Binoculars multi-resolution icon (Taskbar, Title Bar, Search Pill, System Tray)
+//! - Double-buffered custom-painted 2026 UI (zero 1998 gray ListView chrome, 0 flicker)
+//! - Rounded search pill, filter chips, live drive chips, bold query-match highlights
+//! - Full Settings dialog (General, Appearance, Search, Drives & Exclusions)
 
 #![windows_subsystem = "windows"]
 
 mod backend;
 mod format;
+mod settings_ui;
+mod theme;
 
-use backend::SearchBackend;
-use findit_index::SortField;
+use backend::{FilterCategory, SearchBackend};
+use findit_index::{SortField, SortOrder};
+use findit_volumes::settings::{DoubleClickAction, HotkeyPreset};
 use format::{format_size, format_unix_ns};
+use settings_ui::show_settings_dialog;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
+use theme::{Palette, badge_for_entry, rgb};
 
 // ============================================================================
-// Win32 Constants & FFI Declarations (zero external crates)
+// Win32 Constants & FFI Declarations
 // ============================================================================
 
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const WS_CHILD: u32 = 0x4000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_TABSTOP: u32 = 0x0001_0000;
-const WS_BORDER: u32 = 0x0080_0000;
 const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 const ES_AUTOHSCROLL: u32 = 0x0080;
-
-const LVS_REPORT: u32 = 0x0001;
-const LVS_SINGLESEL: u32 = 0x0004;
-const LVS_SHOWSELALWAYS: u32 = 0x0008;
-const LVS_OWNERDATA: u32 = 0x1000;
-const LVS_EX_FULLROWSELECT: usize = 0x0000_0020;
-const LVS_EX_DOUBLEBUFFER: usize = 0x0001_0000;
-
-const LVM_FIRST: u32 = 0x1000;
-const LVM_SETBKCOLOR: u32 = LVM_FIRST + 1;
-const LVM_SETTEXTCOLOR: u32 = LVM_FIRST + 36;
-const LVM_SETTEXTBKCOLOR: u32 = LVM_FIRST + 38;
-const LVM_SETITEMCOUNT: u32 = LVM_FIRST + 47;
-const LVM_SETEXTENDEDLISTVIEWSTYLE: u32 = LVM_FIRST + 54;
-const LVM_INSERTCOLUMNW: u32 = LVM_FIRST + 97;
-const LVM_SETCOLUMNW: u32 = LVM_FIRST + 96;
-const LVM_GETNEXTITEM: u32 = LVM_FIRST + 12;
-const LVM_SETITEMSTATE: u32 = LVM_FIRST + 43;
-const LVM_ENSUREVISIBLE: u32 = LVM_FIRST + 19;
-
-const LVSICF_NOINVALIDATEALL: usize = 0x0001;
-const LVSICF_NOSCROLL: usize = 0x0002;
-const LVNI_SELECTED: usize = 0x0002;
-const LVIS_FOCUSED: u32 = 0x0001;
-const LVIS_SELECTED: u32 = 0x0002;
-const LVIF_TEXT: u32 = 0x0001;
-const LVCF_FMT: u32 = 0x0001;
-const LVCF_WIDTH: u32 = 0x0002;
-const LVCF_TEXT: u32 = 0x0004;
-const LVCFMT_LEFT: i32 = 0x0000;
-const LVCFMT_RIGHT: i32 = 0x0001;
-
-const LVN_FIRST: u32 = 0u32.wrapping_sub(100);
-const LVN_COLUMNCLICK: u32 = LVN_FIRST.wrapping_sub(8);
-const LVN_GETDISPINFOW: u32 = LVN_FIRST.wrapping_sub(77);
-const NM_DBLCLK: u32 = 0u32.wrapping_sub(3);
-const NM_RCLICK: u32 = 0u32.wrapping_sub(5);
-const NM_RETURN: u32 = 0u32.wrapping_sub(4);
+const CS_DBLCLKS: u32 = 0x0008;
 
 const WM_CREATE: u32 = 0x0001;
 const WM_DESTROY: u32 = 0x0002;
 const WM_SIZE: u32 = 0x0005;
 const WM_SETFOCUS: u32 = 0x0007;
+const WM_KILLFOCUS: u32 = 0x0008;
+const WM_PAINT: u32 = 0x000F;
 const WM_CLOSE: u32 = 0x0010;
+const WM_ERASEBKGND: u32 = 0x0014;
 const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_SETFONT: u32 = 0x0030;
-const WM_NOTIFY: u32 = 0x004E;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_COMMAND: u32 = 0x0111;
 const WM_TIMER: u32 = 0x0113;
 const WM_CTLCOLOREDIT: u32 = 0x0133;
-const WM_CTLCOLORSTATIC: u32 = 0x0138;
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
+const WM_LBUTTONDBLCLK: u32 = 0x0203;
 const WM_RBUTTONUP: u32 = 0x0205;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_HOTKEY: u32 = 0x0312;
 const WM_USER: u32 = 0x0400;
 const WM_TRAYICON: u32 = WM_USER + 42;
@@ -91,24 +63,39 @@ const WM_TRAYICON: u32 = WM_USER + 42;
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EM_SETSEL: u32 = 0x00B1;
 const EN_CHANGE: u16 = 0x0300;
+const EN_SETFOCUS: u16 = 0x0100;
+const EN_KILLFOCUS: u16 = 0x0200;
 
 const VK_RETURN: usize = 0x0D;
 const VK_ESCAPE: usize = 0x1B;
+const VK_PRIOR: usize = 0x21; // PageUp
+const VK_NEXT: usize = 0x22;  // PageDown
+const VK_END: usize = 0x23;
+const VK_HOME: usize = 0x24;
+const VK_UP: usize = 0x26;
 const VK_DOWN: usize = 0x28;
 const VK_SPACE: u32 = 0x20;
 const VK_F: u32 = 0x46;
+const VK_OEM_COMMA: usize = 0xBC;
+const VK_CONTROL: i32 = 0x11;
 
 const MOD_ALT: u32 = 0x0001;
 const MOD_CONTROL: u32 = 0x0002;
+const MOD_SHIFT: u32 = 0x0004;
+const MOD_WIN: u32 = 0x0008;
 const MOD_NOREPEAT: u32 = 0x4000;
 
 const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
 
+const HWND_TOPMOST: isize = -1;
+const HWND_NOTOPMOST: isize = -2;
+const SWP_NOMOVE: u32 = 0x0002;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOACTIVATE: u32 = 0x0010;
+
 const ID_EDIT_SEARCH: usize = 101;
-const ID_LIST_RESULTS: usize = 102;
-const ID_STATUS_LABEL: usize = 103;
 const ID_HOTKEY_SHOW: i32 = 1;
 const ID_TIMER_STATUS: usize = 1;
 
@@ -117,14 +104,17 @@ const IDM_OPEN_FOLDER: u32 = 1002;
 const IDM_COPY_PATH: u32 = 1003;
 const IDM_COPY_NAME: u32 = 1004;
 const IDM_RESCAN: u32 = 1005;
+const IDM_SETTINGS: u32 = 1006;
 const IDM_TRAY_SHOW: u32 = 2001;
 const IDM_TRAY_RESCAN: u32 = 2002;
-const IDM_TRAY_EXIT: u32 = 2003;
+const IDM_TRAY_SETTINGS: u32 = 2003;
+const IDM_TRAY_EXIT: u32 = 2004;
 
 const NIF_MESSAGE: u32 = 0x0001;
 const NIF_ICON: u32 = 0x0002;
 const NIF_TIP: u32 = 0x0004;
 const NIM_ADD: u32 = 0x0000;
+const NIM_MODIFY: u32 = 0x0001;
 const NIM_DELETE: u32 = 0x0002;
 
 const TPM_LEFTALIGN: u32 = 0x0000;
@@ -134,20 +124,27 @@ const MF_STRING: u32 = 0x0000;
 const MF_SEPARATOR: u32 = 0x0800;
 
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+const DWMWA_CAPTION_COLOR: u32 = 35;
+
 const CF_UNICODETEXT: u32 = 13;
 const GMEM_MOVEABLE: u32 = 0x0002;
 const GWLP_USERDATA: i32 = -21;
 const GWLP_WNDPROC: i32 = -4;
-const ICC_LISTVIEW_CLASSES: u32 = 0x0000_0001;
-const HKEY_CURRENT_USER: isize = -2147483647; // 0x80000001
-const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 
-#[repr(C)]
-struct InitCommonControlsEx {
-    dw_size: u32,
-    dw_icc: u32,
-}
+const SRCCOPY: u32 = 0x00CC_0020;
+const TRANSPARENT: i32 = 1;
+const PS_SOLID: i32 = 0;
+const DT_LEFT: u32 = 0x0000_0000;
+const DT_CENTER: u32 = 0x0000_0001;
+const DT_RIGHT: u32 = 0x0000_0002;
+const DT_VCENTER: u32 = 0x0000_0004;
+const DT_SINGLELINE: u32 = 0x0000_0020;
+const DT_END_ELLIPSIS: u32 = 0x0000_8000;
+const DT_NOPREFIX: u32 = 0x0000_0800;
+const DI_NORMAL: u32 = 0x0003;
+const TME_LEAVE: u32 = 0x0000_0002;
 
 #[repr(C)]
 struct WndClassExW {
@@ -177,12 +174,27 @@ struct Msg {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Rect {
     left: i32,
     top: i32,
     right: i32,
     bottom: i32,
+}
+
+impl Rect {
+    fn new(l: i32, t: i32, r: i32, b: i32) -> Self {
+        Self { left: l, top: t, right: r, bottom: b }
+    }
+    fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+    fn width(&self) -> i32 {
+        (self.right - self.left).max(0)
+    }
+    fn height(&self) -> i32 {
+        (self.bottom - self.top).max(0)
+    }
 }
 
 #[repr(C)]
@@ -193,62 +205,28 @@ struct Point {
 }
 
 #[repr(C)]
-struct LvColumnW {
-    mask: u32,
-    fmt: i32,
+#[derive(Default)]
+struct Size {
     cx: i32,
-    psz_text: *mut u16,
-    cch_text_max: i32,
-    i_sub_item: i32,
-    i_image: i32,
-    i_order: i32,
-    cx_min: i32,
-    cx_default: i32,
-    cx_ideal: i32,
+    cy: i32,
 }
 
 #[repr(C)]
-struct LvItemW {
-    mask: u32,
-    i_item: i32,
-    i_sub_item: i32,
-    state: u32,
-    state_mask: u32,
-    psz_text: *mut u16,
-    cch_text_max: i32,
-    i_image: i32,
-    l_param: isize,
-    i_indent: i32,
-    i_group_id: i32,
-    c_columns: u32,
-    pu_columns: *mut u32,
-    pi_col_fmt: *mut i32,
-    i_group: i32,
+struct PaintStruct {
+    hdc: *mut c_void,
+    f_erase: i32,
+    rc_paint: Rect,
+    f_restore: i32,
+    f_inc_update: i32,
+    rgb_reserved: [u8; 32],
 }
 
 #[repr(C)]
-struct NmHdr {
-    hwnd_from: *mut c_void,
-    id_from: usize,
-    code: u32,
-}
-
-#[repr(C)]
-struct NmListView {
-    hdr: NmHdr,
-    i_item: i32,
-    i_sub_item: i32,
-    u_new_state: u32,
-    u_old_state: u32,
-    u_changed: u32,
-    pt_action: Point,
-    l_param: isize,
-}
-
-#[repr(C)]
-struct NmLvDispInfoW {
-    hdr: NmHdr,
-    item: LvItemW,
+struct TrackMouseEventStruct {
+    cb_size: u32,
+    dw_flags: u32,
+    hwnd_track: *mut c_void,
+    dw_hover_time: u32,
 }
 
 #[repr(C)]
@@ -313,9 +291,33 @@ unsafe extern "system" {
     fn IsWindowVisible(hwnd: *mut c_void) -> i32;
     fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
     fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
+    fn SetWindowPos(
+        hwnd: *mut c_void,
+        hwnd_after: *mut c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
     fn GetClientRect(hwnd: *mut c_void, lpRect: *mut Rect) -> i32;
     fn MoveWindow(hwnd: *mut c_void, x: i32, y: i32, w: i32, h: i32, repaint: i32) -> i32;
     fn InvalidateRect(hwnd: *mut c_void, lpRect: *const Rect, bErase: i32) -> i32;
+    fn BeginPaint(hwnd: *mut c_void, lpPaint: *mut PaintStruct) -> *mut c_void;
+    fn EndPaint(hwnd: *mut c_void, lpPaint: *const PaintStruct) -> i32;
+    fn FillRect(hdc: *mut c_void, lprc: *const Rect, hbr: *mut c_void) -> i32;
+    fn DrawTextW(hdc: *mut c_void, lpchText: *const u16, cchText: i32, lprc: *mut Rect, format: u32) -> i32;
+    fn DrawIconEx(
+        hdc: *mut c_void,
+        xLeft: i32,
+        yTop: i32,
+        hIcon: *mut c_void,
+        cxWidth: i32,
+        cyWidth: i32,
+        istepIfAniCur: u32,
+        hbrFlickerFreeDraw: *mut c_void,
+        diFlags: u32,
+    ) -> i32;
     fn SendMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> isize;
     fn GetWindowTextLengthW(hwnd: *mut c_void) -> i32;
     fn GetWindowTextW(hwnd: *mut c_void, lpString: *mut u16, nMaxCount: i32) -> i32;
@@ -323,7 +325,14 @@ unsafe extern "system" {
     fn SetWindowLongPtrW(hwnd: *mut c_void, nIndex: i32, dwNewLong: isize) -> isize;
     fn GetWindowLongPtrW(hwnd: *mut c_void, nIndex: i32) -> isize;
     fn LoadCursorW(hInstance: *mut c_void, lpCursorName: *const u16) -> *mut c_void;
-    fn LoadIconW(hInstance: *mut c_void, lpIconName: *const u16) -> *mut c_void;
+    fn LoadImageW(
+        hinst: *mut c_void,
+        name: *const u16,
+        utype: u32,
+        cx: i32,
+        cy: i32,
+        fuload: u32,
+    ) -> *mut c_void;
     fn RegisterHotKey(hwnd: *mut c_void, id: i32, fsModifiers: u32, vk: u32) -> i32;
     fn UnregisterHotKey(hwnd: *mut c_void, id: i32) -> i32;
     fn SetTimer(hwnd: *mut c_void, id: usize, elapse: u32, cb: *mut c_void) -> usize;
@@ -346,10 +355,29 @@ unsafe extern "system" {
     fn EmptyClipboard() -> i32;
     fn SetClipboardData(uFormat: u32, hMem: *mut c_void) -> *mut c_void;
     fn CloseClipboard() -> i32;
+    fn GetKeyState(nVirtKey: i32) -> i16;
+    fn SetCapture(hwnd: *mut c_void) -> *mut c_void;
+    fn ReleaseCapture() -> i32;
+    fn TrackMouseEvent(lpEventTrack: *mut TrackMouseEventStruct) -> i32;
 }
 
 #[link(name = "gdi32")]
 unsafe extern "system" {
+    fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+    fn CreateCompatibleBitmap(hdc: *mut c_void, cx: i32, cy: i32) -> *mut c_void;
+    fn DeleteDC(hdc: *mut c_void) -> i32;
+    fn BitBlt(
+        hdc: *mut c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        hdcSrc: *mut c_void,
+        x1: i32,
+        y1: i32,
+        rop: u32,
+    ) -> i32;
+    fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
     fn CreateFontW(
         cHeight: i32,
         cWidth: i32,
@@ -367,14 +395,22 @@ unsafe extern "system" {
         pszFaceName: *const u16,
     ) -> *mut c_void;
     fn CreateSolidBrush(color: u32) -> *mut c_void;
+    fn CreatePen(iStyle: i32, cWidth: i32, color: u32) -> *mut c_void;
     fn DeleteObject(ho: *mut c_void) -> i32;
+    fn RoundRect(
+        hdc: *mut c_void,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        width: i32,
+        height: i32,
+    ) -> i32;
+    fn Ellipse(hdc: *mut c_void, left: i32, top: i32, right: i32, bottom: i32) -> i32;
     fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
     fn SetBkColor(hdc: *mut c_void, color: u32) -> u32;
-}
-
-#[link(name = "comctl32")]
-unsafe extern "system" {
-    fn InitCommonControlsEx(picce: *const InitCommonControlsEx) -> i32;
+    fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
+    fn GetTextExtentPoint32W(hdc: *mut c_void, lpString: *const u16, c: i32, psizl: *mut Size) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -400,67 +436,67 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    fn RegGetValueW(
-        hkey: isize,
-        lpSubKey: *const u16,
-        lpValue: *const u16,
-        dwFlags: u32,
-        pdwType: *mut u32,
-        pvData: *mut c_void,
-        pcbData: *mut u32,
-    ) -> i32;
+// ============================================================================
+// Hit-Test Regions & App State
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HitTarget {
+    None,
+    ClearBtn,
+    RescanBtn,
+    SettingsBtn,
+    CatChip(FilterCategory),
+    DriveChip(Option<char>),
+    ColHeader(SortField),
+    Row(usize),
+    ScrollTrack,
 }
 
-// ============================================================================
-// App State & Helpers
-// ============================================================================
+#[derive(Clone, Copy)]
+struct ClickRect {
+    rc: Rect,
+    target: HitTarget,
+}
 
 struct AppState {
     hwnd_main: *mut c_void,
     hwnd_edit: *mut c_void,
-    hwnd_list: *mut c_void,
-    hwnd_status: *mut c_void,
     orig_edit_proc: isize,
+    hicon_small: *mut c_void,
+    palette: Palette,
     font_ui: *mut c_void,
+    font_bold: *mut c_void,
     font_search: *mut c_void,
-    brush_bg: *mut c_void,
+    font_small: *mut c_void,
+    font_badge: *mut c_void,
     brush_edit: *mut c_void,
-    dark_mode: bool,
-    hotkey_label: &'static str,
+    edit_focused: bool,
+    hotkey_label: String,
     tray_added: bool,
     force_quit: bool,
     backend: SearchBackend,
-    /// Scratch UTF-16 buffer for virtual `LVN_GETDISPINFOW` callbacks.
-    disp_buf: Vec<u16>,
+    // Virtual Grid State
+    scroll_top: usize,
+    selected_row: Option<usize>,
+    hover_target: HitTarget,
+    dragging_scroll: bool,
+    tracking_mouse: bool,
+    // Computed layout rects (rebuilt on layout & paint)
+    search_pill_rc: Rect,
+    clear_btn_rc: Rect,
+    rescan_btn_rc: Rect,
+    settings_btn_rc: Rect,
+    header_rc: Rect,
+    grid_rc: Rect,
+    scroll_rc: Rect,
+    status_rc: Rect,
+    row_height: i32,
+    click_rects: Vec<ClickRect>,
 }
 
 fn wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-const fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
-}
-
-fn system_uses_dark_theme() -> bool {
-    let subkey = wide_z(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-    let val = wide_z("AppsUseLightTheme");
-    let mut data: u32 = 1;
-    let mut size: u32 = size_of::<u32>() as u32;
-    let rc = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            val.as_ptr(),
-            RRF_RT_REG_DWORD,
-            ptr::null_mut(),
-            (&mut data as *mut u32).cast(),
-            &mut size,
-        )
-    };
-    rc == 0 && data == 0
 }
 
 fn copy_to_clipboard(hwnd: *mut c_void, text: &str) {
@@ -485,174 +521,338 @@ fn copy_to_clipboard(hwnd: *mut c_void, text: &str) {
 }
 
 fn open_path(hwnd: *mut c_void, path: &str) {
-    let op = wide_z("open");
-    let file = wide_z(path);
     unsafe {
-        ShellExecuteW(hwnd, op.as_ptr(), file.as_ptr(), ptr::null(), ptr::null(), SW_SHOW);
+        ShellExecuteW(
+            hwnd,
+            wide_z("open").as_ptr(),
+            wide_z(path).as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOW,
+        );
     }
 }
 
 fn open_in_explorer(hwnd: *mut c_void, path: &str) {
-    let op = wide_z("open");
-    let exe = wide_z("explorer.exe");
-    let params = wide_z(&format!("/select,\"{path}\""));
     unsafe {
-        ShellExecuteW(hwnd, op.as_ptr(), exe.as_ptr(), params.as_ptr(), ptr::null(), SW_SHOW);
+        ShellExecuteW(
+            hwnd,
+            wide_z("open").as_ptr(),
+            wide_z("explorer.exe").as_ptr(),
+            wide_z(&format!("/select,\"{path}\"")).as_ptr(),
+            ptr::null(),
+            SW_SHOW,
+        );
     }
 }
 
+fn draw_round_box(hdc: *mut c_void, rc: Rect, radius: i32, fill: u32, border: u32, border_w: i32) {
+    unsafe {
+        let br = CreateSolidBrush(fill);
+        let pen = CreatePen(PS_SOLID, border_w, border);
+        let old_br = SelectObject(hdc, br);
+        let old_pen = SelectObject(hdc, pen);
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+        SelectObject(hdc, old_br);
+        SelectObject(hdc, old_pen);
+        DeleteObject(br);
+        DeleteObject(pen);
+    }
+}
+
+fn fill_solid(hdc: *mut c_void, rc: Rect, color: u32) {
+    unsafe {
+        let br = CreateSolidBrush(color);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+    }
+}
+
+fn draw_text(hdc: *mut c_void, font: *mut c_void, color: u32, text: &str, mut rc: Rect, flags: u32) {
+    if text.is_empty() || rc.width() <= 0 {
+        return;
+    }
+    let w: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        let old = SelectObject(hdc, font);
+        SetTextColor(hdc, color);
+        SetBkMode(hdc, TRANSPARENT);
+        DrawTextW(hdc, w.as_ptr(), w.len() as i32, &mut rc, flags | DT_NOPREFIX);
+        SelectObject(hdc, old);
+    }
+}
+
+fn measure_text_w(hdc: *mut c_void, font: *mut c_void, text: &str) -> i32 {
+    let w: Vec<u16> = text.encode_utf16().collect();
+    let mut sz = Size::default();
+    unsafe {
+        let old = SelectObject(hdc, font);
+        GetTextExtentPoint32W(hdc, w.as_ptr(), w.len() as i32, &mut sz);
+        SelectObject(hdc, old);
+    }
+    sz.cx
+}
+
+fn format_commas(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        let rem = s.len() - i;
+        if i > 0 && rem % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 impl AppState {
-    fn apply_theme(&mut self) {
-        self.dark_mode = system_uses_dark_theme();
-        let dark_val: i32 = if self.dark_mode { 1 } else { 0 };
+    fn dpi(&self) -> i32 {
+        unsafe { GetDpiForWindow(self.hwnd_main) }.max(96) as i32
+    }
+
+    fn sc(&self, px: i32) -> i32 {
+        (px * self.dpi()) / 96
+    }
+
+    fn rebuild_fonts_and_theme(&mut self) {
+        self.palette = Palette::for_mode(self.backend.settings.theme);
+        let dark_val: i32 = if self.palette.dark { 1 } else { 0 };
+        let corner_round: u32 = 2;
         unsafe {
             DwmSetWindowAttribute(
                 self.hwnd_main,
                 DWMWA_USE_IMMERSIVE_DARK_MODE,
                 (&dark_val as *const i32).cast(),
-                size_of::<i32>() as u32,
+                4,
             );
-            if !self.brush_bg.is_null() {
-                DeleteObject(self.brush_bg);
-            }
-            if !self.brush_edit.is_null() {
-                DeleteObject(self.brush_edit);
-            }
-            let (bg, edit_bg, text) = if self.dark_mode {
-                (rgb(30, 30, 30), rgb(45, 45, 48), rgb(240, 240, 240))
+            DwmSetWindowAttribute(
+                self.hwnd_main,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner_round as *const u32).cast(),
+                4,
+            );
+            DwmSetWindowAttribute(
+                self.hwnd_main,
+                DWMWA_CAPTION_COLOR,
+                (&self.palette.bg as *const u32).cast(),
+                4,
+            );
+            let z = if self.backend.settings.always_on_top {
+                HWND_TOPMOST
             } else {
-                (rgb(248, 248, 248), rgb(255, 255, 255), rgb(24, 24, 24))
+                HWND_NOTOPMOST
             };
-            self.brush_bg = CreateSolidBrush(bg);
-            self.brush_edit = CreateSolidBrush(edit_bg);
-            if !self.hwnd_list.is_null() {
-                SendMessageW(self.hwnd_list, LVM_SETBKCOLOR, 0, bg as isize);
-                SendMessageW(self.hwnd_list, LVM_SETTEXTBKCOLOR, 0, bg as isize);
-                SendMessageW(self.hwnd_list, LVM_SETTEXTCOLOR, 0, text as isize);
-                InvalidateRect(self.hwnd_list, ptr::null(), 1);
+            SetWindowPos(
+                self.hwnd_main,
+                z as *mut c_void,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+
+        for f in [
+            &mut self.font_ui,
+            &mut self.font_bold,
+            &mut self.font_search,
+            &mut self.font_small,
+            &mut self.font_badge,
+            &mut self.brush_edit,
+        ] {
+            if !f.is_null() {
+                unsafe { DeleteObject(*f); }
+                *f = ptr::null_mut();
             }
-            InvalidateRect(self.hwnd_main, ptr::null(), 1);
         }
+
+        let base = self.backend.settings.font_size.clamp(12, 18);
+        let face = wide_z("Segoe UI Variable Text");
+        unsafe {
+            self.font_ui = CreateFontW(-self.sc(base), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            self.font_bold = CreateFontW(-self.sc(base), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            self.font_search = CreateFontW(-self.sc(base + 2), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            self.font_small = CreateFontW(-self.sc((base - 2).max(11)), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            self.font_badge = CreateFontW(-self.sc(10), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            self.brush_edit = CreateSolidBrush(self.palette.surface);
+            if !self.hwnd_edit.is_null() {
+                SendMessageW(self.hwnd_edit, WM_SETFONT, self.font_search as usize, 1);
+            }
+        }
+        self.row_height = self.sc((base + 21).max(34));
     }
 
-    fn layout(&self) {
-        let mut rc = Rect::default();
+    fn register_configured_hotkey(&mut self) {
         unsafe {
-            GetClientRect(self.hwnd_main, &mut rc);
+            UnregisterHotKey(self.hwnd_main, ID_HOTKEY_SHOW);
         }
-        let dpi = unsafe { GetDpiForWindow(self.hwnd_main) }.max(96) as i32;
-        let scale = |px: i32| (px * dpi) / 96;
-        let pad = scale(10);
-        let edit_h = scale(32);
-        let status_h = scale(24);
-        let w = (rc.right - rc.left).max(100);
-        let h = (rc.bottom - rc.top).max(100);
-        let list_y = pad + edit_h + scale(8);
-        let list_h = (h - list_y - status_h - scale(6)).max(40);
-        unsafe {
-            MoveWindow(self.hwnd_edit, pad, pad, w - pad * 2, edit_h, 1);
-            MoveWindow(self.hwnd_list, pad, list_y, w - pad * 2, list_h, 1);
-            MoveWindow(self.hwnd_status, pad, h - status_h - scale(2), w - pad * 2, status_h, 1);
-        }
-    }
-
-    fn update_column_headers(&self) {
-        let arrow = |f: SortField| -> &'static str {
-            if self.backend.sort_field == f {
-                match self.backend.sort_order {
-                    findit_index::SortOrder::Asc => " ▲",
-                    findit_index::SortOrder::Desc => " ▼",
+        let preset = self.backend.settings.hotkey;
+        let try_reg = |mods: u32, vk: u32| -> bool {
+            unsafe { RegisterHotKey(self.hwnd_main, ID_HOTKEY_SHOW, mods | MOD_NOREPEAT, vk) != 0 }
+        };
+        self.hotkey_label = match preset {
+            HotkeyPreset::Disabled => "Off".to_string(),
+            HotkeyPreset::AltSpace => {
+                if try_reg(MOD_ALT, VK_SPACE) {
+                    "Alt+Space".to_string()
+                } else if try_reg(MOD_CONTROL | MOD_ALT, VK_F) {
+                    "Ctrl+Alt+F".to_string()
+                } else {
+                    "Off".to_string()
                 }
-            } else {
-                ""
+            }
+            HotkeyPreset::CtrlAltF => {
+                if try_reg(MOD_CONTROL | MOD_ALT, VK_F) {
+                    "Ctrl+Alt+F".to_string()
+                } else {
+                    "Off".to_string()
+                }
+            }
+            HotkeyPreset::CtrlShiftF => {
+                if try_reg(MOD_CONTROL | MOD_SHIFT, VK_F) {
+                    "Ctrl+Shift+F".to_string()
+                } else {
+                    "Off".to_string()
+                }
+            }
+            HotkeyPreset::WinShiftF => {
+                if try_reg(MOD_WIN | MOD_SHIFT, VK_F) {
+                    "Win+Shift+F".to_string()
+                } else {
+                    "Off".to_string()
+                }
             }
         };
-        let titles = [
-            format!("Name{}", arrow(SortField::Name)),
-            format!("Path{}", arrow(SortField::Path)),
-            format!("Size{}", arrow(SortField::Size)),
-            format!("Date Modified{}", arrow(SortField::DateModified)),
-        ];
-        for (i, title) in titles.iter().enumerate() {
-            let mut w = wide_z(title);
-            let col = LvColumnW {
-                mask: LVCF_TEXT,
-                fmt: 0,
-                cx: 0,
-                psz_text: w.as_mut_ptr(),
-                cch_text_max: w.len() as i32,
-                i_sub_item: i as i32,
-                i_image: 0,
-                i_order: 0,
-                cx_min: 0,
-                cx_default: 0,
-                cx_ideal: 0,
-            };
-            unsafe {
-                SendMessageW(
-                    self.hwnd_list,
-                    LVM_SETCOLUMNW,
-                    i,
-                    (&col as *const LvColumnW) as isize,
-                );
-            }
-        }
+        self.update_tray_tooltip();
     }
 
-    fn sync_list_and_status(&mut self) {
-        let count = self.backend.total_matches.min(i32::MAX as usize);
-        unsafe {
-            SendMessageW(
-                self.hwnd_list,
-                LVM_SETITEMCOUNT,
-                count,
-                (LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL) as isize,
-            );
-            InvalidateRect(self.hwnd_list, ptr::null(), 0);
-        }
-        let st = &self.backend.status;
-        let mode = if self.backend.using_service {
-            if st.indexing {
-                "FindItService (indexing...)"
-            } else {
-                "FindItService"
-            }
-        } else if st.indexing {
-            "Local mode (scanning...)"
-        } else {
-            "Local mode"
-        };
-        let ms = self.backend.last_elapsed_us as f64 / 1000.0;
-        let line = format!(
-            "{} matches ({ms:.2} ms)  |  {} indexed ({} drives)  |  {mode}  |  Hotkey: {}",
-            self.backend.total_matches, st.alive_entries, st.online_volumes, self.hotkey_label
+    fn layout(&mut self) {
+        let mut rc = Rect::default();
+        unsafe { GetClientRect(self.hwnd_main, &mut rc); }
+        let w = rc.width().max(320);
+        let h = rc.height().max(240);
+
+        let pad = self.sc(16);
+        let top_h = self.sc(44);
+        let btn_settings_w = self.sc(96);
+        let btn_rescan_w = self.sc(90);
+        let gap = self.sc(8);
+
+        self.settings_btn_rc = Rect::new(w - pad - btn_settings_w, pad, w - pad, pad + top_h);
+        self.rescan_btn_rc = Rect::new(
+            self.settings_btn_rc.left - gap - btn_rescan_w,
+            pad,
+            self.settings_btn_rc.left - gap,
+            pad + top_h,
         );
-        let w = wide_z(&line);
+        self.search_pill_rc = Rect::new(pad, pad, self.rescan_btn_rc.left - gap, pad + top_h);
+
+        let clear_sz = self.sc(24);
+        self.clear_btn_rc = Rect::new(
+            self.search_pill_rc.right - clear_sz - self.sc(10),
+            self.search_pill_rc.top + (top_h - clear_sz) / 2,
+            self.search_pill_rc.right - self.sc(10),
+            self.search_pill_rc.top + (top_h + clear_sz) / 2,
+        );
+
+        // Position borderless EDIT seamlessly inside the rounded search pill.
+        let edit_left = self.search_pill_rc.left + self.sc(42);
+        let edit_right = self.clear_btn_rc.left - self.sc(6);
+        let edit_h = self.sc(self.backend.settings.font_size + 10);
+        let edit_top = self.search_pill_rc.top + (top_h - edit_h) / 2 + self.sc(1);
         unsafe {
-            SetWindowTextW(self.hwnd_status, w.as_ptr());
+            MoveWindow(
+                self.hwnd_edit,
+                edit_left,
+                edit_top,
+                (edit_right - edit_left).max(40),
+                edit_h,
+                1,
+            );
+        }
+
+        let chips_y = self.search_pill_rc.bottom + self.sc(10);
+        let chips_h = self.sc(28);
+        let header_y = chips_y + chips_h + self.sc(10);
+        let header_h = self.sc(32);
+        let status_h = self.sc(30);
+        let scroll_w = self.sc(12);
+
+        self.header_rc = Rect::new(pad, header_y, w - pad, header_y + header_h);
+        self.status_rc = Rect::new(0, h - status_h, w, h);
+        self.grid_rc = Rect::new(pad, self.header_rc.bottom, w - pad - scroll_w, self.status_rc.top - self.sc(4));
+        self.scroll_rc = Rect::new(self.grid_rc.right, self.grid_rc.top, w - pad, self.grid_rc.bottom);
+    }
+
+    fn visible_rows(&self) -> usize {
+        (self.grid_rc.height() / self.row_height.max(1)).max(1) as usize
+    }
+
+    fn max_scroll(&self) -> usize {
+        self.backend.total_matches.saturating_sub(self.visible_rows())
+    }
+
+    fn clamp_scroll(&mut self) {
+        let max = self.max_scroll();
+        if self.scroll_top > max {
+            self.scroll_top = max;
         }
     }
 
-    fn run_current_edit_query(&mut self) {
-        let len = unsafe { GetWindowTextLengthW(self.hwnd_edit) };
-        let mut buf = vec![0u16; (len.max(0) + 1) as usize];
-        let got = unsafe { GetWindowTextW(self.hwnd_edit, buf.as_mut_ptr(), buf.len() as i32) };
-        let q = String::from_utf16_lossy(&buf[..got.max(0) as usize]);
+    fn ensure_selected_visible(&mut self) {
+        let Some(sel) = self.selected_row else {
+            return;
+        };
+        let vis = self.visible_rows();
+        if sel < self.scroll_top {
+            self.scroll_top = sel;
+        } else if sel >= self.scroll_top + vis {
+            self.scroll_top = sel + 1 - vis;
+        }
+        self.clamp_scroll();
+    }
+
+    fn invalidate(&self) {
+        unsafe { InvalidateRect(self.hwnd_main, ptr::null(), 0); }
+    }
+
+    fn run_edit_query(&mut self) {
+        let len = unsafe { GetWindowTextLengthW(self.hwnd_edit) }.max(0) as usize;
+        let mut buf = vec![0u16; len + 1];
+        let got = unsafe { GetWindowTextW(self.hwnd_edit, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        let q = String::from_utf16_lossy(&buf[..got]);
         self.backend.run_query(&q);
-        self.sync_list_and_status();
+        self.scroll_top = 0;
+        self.selected_row = if self.backend.total_matches > 0 { Some(0) } else { None };
+        self.invalidate();
     }
 
-    fn selected_row_index(&self) -> Option<usize> {
-        let idx = unsafe { SendMessageW(self.hwnd_list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize) };
-        if idx >= 0 { Some(idx as usize) } else { None }
-    }
-
-    fn open_selected(&mut self) {
-        let idx = self.selected_row_index().or(if self.backend.total_matches > 0 { Some(0) } else { None });
-        if let Some(i) = idx {
-            if let Some(row) = self.backend.get_row(i).cloned() {
-                open_path(self.hwnd_main, &row.full_path());
+    fn open_row_by_settings(&mut self, row_idx: usize) {
+        if let Some(row) = self.backend.get_row(row_idx).cloned() {
+            match self.backend.settings.double_click_action {
+                DoubleClickAction::OpenFile => open_path(self.hwnd_main, &row.full_path()),
+                DoubleClickAction::OpenFolder => open_in_explorer(self.hwnd_main, &row.full_path()),
             }
+        }
+    }
+
+    fn open_settings(&mut self) {
+        self.backend.refresh_status();
+        let outcome = show_settings_dialog(
+            self.hwnd_main,
+            &self.backend.settings,
+            &self.backend.mounted_drives,
+            self.palette,
+        );
+        if outcome.saved {
+            self.backend.apply_settings(outcome.settings, outcome.rebuild_requested);
+            self.rebuild_fonts_and_theme();
+            self.register_configured_hotkey();
+            self.layout();
+            self.clamp_scroll();
+            self.invalidate();
         }
     }
 
@@ -673,7 +873,7 @@ impl AppState {
         nid.u_id = 1;
         nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.u_callback_message = WM_TRAYICON;
-        nid.h_icon = unsafe { LoadIconW(ptr::null_mut(), 32512 as *const u16) }; // IDI_APPLICATION
+        nid.h_icon = self.hicon_small;
         let tip = format!("Find It — Instant File Search ({})", self.hotkey_label);
         for (dst, src) in nid.sz_tip.iter_mut().zip(tip.encode_utf16()) {
             *dst = src;
@@ -681,6 +881,22 @@ impl AppState {
         if unsafe { Shell_NotifyIconW(NIM_ADD, &mut nid) } != 0 {
             self.tray_added = true;
         }
+    }
+
+    fn update_tray_tooltip(&self) {
+        if !self.tray_added {
+            return;
+        }
+        let mut nid: NotifyIconDataW = unsafe { std::mem::zeroed() };
+        nid.cb_size = size_of::<NotifyIconDataW>() as u32;
+        nid.hwnd = self.hwnd_main;
+        nid.u_id = 1;
+        nid.u_flags = NIF_TIP;
+        let tip = format!("Find It — Instant File Search ({})", self.hotkey_label);
+        for (dst, src) in nid.sz_tip.iter_mut().zip(tip.encode_utf16()) {
+            *dst = src;
+        }
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &mut nid); }
     }
 
     fn remove_tray_icon(&mut self) {
@@ -691,17 +907,437 @@ impl AppState {
         nid.cb_size = size_of::<NotifyIconDataW>() as u32;
         nid.hwnd = self.hwnd_main;
         nid.u_id = 1;
-        unsafe {
-            Shell_NotifyIconW(NIM_DELETE, &mut nid);
-        }
+        unsafe { Shell_NotifyIconW(NIM_DELETE, &mut nid); }
         self.tray_added = false;
     }
 
-    fn show_result_context_menu(&mut self) {
-        let Some(idx) = self.selected_row_index() else {
-            return;
+    fn column_widths(&self) -> (i32, i32, i32, i32) {
+        let total = self.grid_rc.width().max(200);
+        let size_w = if self.backend.settings.show_size_col { self.sc(92) } else { 0 };
+        let date_w = if self.backend.settings.show_date_col { self.sc(138) } else { 0 };
+        let rem = (total - size_w - date_w).max(160);
+        let name_w = (rem * 42) / 100;
+        let path_w = rem - name_w;
+        (name_w, path_w, size_w, date_w)
+    }
+
+    fn paint(&mut self) {
+        let mut ps: PaintStruct = unsafe { std::mem::zeroed() };
+        let hdc_win = unsafe { BeginPaint(self.hwnd_main, &mut ps) };
+        let mut rc = Rect::default();
+        unsafe { GetClientRect(self.hwnd_main, &mut rc); }
+        let w = rc.width().max(1);
+        let h = rc.height().max(1);
+
+        // Full offscreen double-buffer for 0 flicker.
+        let hdc = unsafe { CreateCompatibleDC(hdc_win) };
+        let bmp = unsafe { CreateCompatibleBitmap(hdc_win, w, h) };
+        let old_bmp = unsafe { SelectObject(hdc, bmp) };
+
+        let pal = self.palette;
+        self.click_rects.clear();
+
+        // 1. Window Canvas
+        fill_solid(hdc, rc, pal.bg);
+
+        // 2. Top Search Pill
+        let pill_border = if self.edit_focused { pal.border_focus } else { pal.border };
+        let pill_bw = if self.edit_focused { 2 } else { 1 };
+        draw_round_box(hdc, self.search_pill_rc, self.sc(12), pal.surface, pill_border, pill_bw);
+
+        // Draw crisp Binoculars icon inside left of Search Pill
+        let ico_sz = self.sc(20);
+        let ico_x = self.search_pill_rc.left + self.sc(13);
+        let ico_y = self.search_pill_rc.top + (self.search_pill_rc.height() - ico_sz) / 2;
+        if !self.hicon_small.is_null() {
+            unsafe {
+                DrawIconEx(hdc, ico_x, ico_y, self.hicon_small, ico_sz, ico_sz, 0, ptr::null_mut(), DI_NORMAL);
+            }
+        }
+
+        // Clear '×' button inside right of Search Pill (only when query non-empty)
+        if !self.backend.current_query.is_empty() {
+            let hov = self.hover_target == HitTarget::ClearBtn;
+            if hov {
+                draw_round_box(hdc, self.clear_btn_rc, self.sc(12), pal.surface_hover, pal.surface_hover, 1);
+            }
+            draw_text(
+                hdc,
+                self.font_bold,
+                if hov { pal.text } else { pal.text_secondary },
+                "×",
+                self.clear_btn_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+            self.click_rects.push(ClickRect { rc: self.clear_btn_rc, target: HitTarget::ClearBtn });
+        }
+
+        // Top-right Action Pills: Rescan & Settings
+        for (btn_rc, label, target) in [
+            (self.rescan_btn_rc, "↻  Rescan", HitTarget::RescanBtn),
+            (self.settings_btn_rc, "⚙  Settings", HitTarget::SettingsBtn),
+        ] {
+            let hov = self.hover_target == target;
+            draw_round_box(
+                hdc,
+                btn_rc,
+                self.sc(10),
+                if hov { pal.surface_hover } else { pal.surface },
+                if hov { pal.border_focus } else { pal.border },
+                1,
+            );
+            draw_text(
+                hdc,
+                self.font_small,
+                pal.text,
+                label,
+                btn_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+            self.click_rects.push(ClickRect { rc: btn_rc, target });
+        }
+
+        // 3. Filter Chips + Live Drive Chips Strip
+        let chips_y = self.search_pill_rc.bottom + self.sc(10);
+        let chips_h = self.sc(26);
+        let mut cx = self.sc(16);
+        let chip_pad_x = self.sc(11);
+        let chip_gap = self.sc(6);
+
+        for &cat in FilterCategory::ALL {
+            let tw = measure_text_w(hdc, self.font_small, cat.label());
+            let cw = tw + chip_pad_x * 2;
+            if cx + cw > w - self.sc(16) {
+                break;
+            }
+            let crc = Rect::new(cx, chips_y, cx + cw, chips_y + chips_h);
+            let active = self.backend.category == cat;
+            let hov = self.hover_target == HitTarget::CatChip(cat);
+            let (bg, fg, brd) = if active {
+                (pal.chip_active_bg, pal.chip_active_text, pal.accent)
+            } else if hov {
+                (pal.chip_hover, pal.text, pal.border)
+            } else {
+                (pal.chip_bg, pal.text_secondary, pal.border)
+            };
+            draw_round_box(hdc, crc, self.sc(13), bg, brd, 1);
+            draw_text(hdc, self.font_small, fg, cat.label(), crc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            self.click_rects.push(ClickRect { rc: crc, target: HitTarget::CatChip(cat) });
+            cx += cw + chip_gap;
+        }
+
+        // Divider + Dynamic Drive Chips (`All Drives`, `C:`, `D:`, `E:`, `F:`...)
+        let div_x = cx + self.sc(4);
+        if div_x + self.sc(70) < w - self.sc(16) {
+            fill_solid(hdc, Rect::new(div_x, chips_y + self.sc(4), div_x + 1, chips_y + chips_h - self.sc(4)), pal.border);
+            cx = div_x + self.sc(10);
+
+            let mut drive_chips: Vec<(Option<char>, String)> = vec![(None, "All Drives".to_string())];
+            for d in &self.backend.mounted_drives {
+                if self.backend.settings.is_drive_enabled(d.drive_letter) {
+                    let tag = if d.fs_name.eq_ignore_ascii_case("APFS") || d.fs_name.eq_ignore_ascii_case("HFS+") {
+                        format!("{}: ({})", d.drive_letter, d.fs_name)
+                    } else {
+                        format!("{}:", d.drive_letter)
+                    };
+                    drive_chips.push((Some(d.drive_letter), tag));
+                }
+            }
+
+            for (drv_opt, label) in drive_chips {
+                let tw = measure_text_w(hdc, self.font_small, &label);
+                let cw = tw + chip_pad_x * 2;
+                if cx + cw > w - self.sc(16) {
+                    break;
+                }
+                let crc = Rect::new(cx, chips_y, cx + cw, chips_y + chips_h);
+                let active = self.backend.drive_filter == drv_opt;
+                let hov = self.hover_target == HitTarget::DriveChip(drv_opt);
+                let (bg, fg, brd) = if active {
+                    (pal.chip_active_bg, pal.chip_active_text, pal.accent)
+                } else if hov {
+                    (pal.chip_hover, pal.text, pal.border)
+                } else {
+                    (pal.chip_bg, pal.text_secondary, pal.border)
+                };
+                draw_round_box(hdc, crc, self.sc(13), bg, brd, 1);
+                draw_text(hdc, self.font_small, fg, &label, crc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                self.click_rects.push(ClickRect { rc: crc, target: HitTarget::DriveChip(drv_opt) });
+                cx += cw + chip_gap;
+            }
+        }
+
+        // 4. Elevated Result Table Container Card
+        let table_card = Rect::new(
+            self.header_rc.left,
+            self.header_rc.top,
+            self.scroll_rc.right,
+            self.grid_rc.bottom,
+        );
+        draw_round_box(hdc, table_card, self.sc(10), pal.surface, pal.border, 1);
+
+        // Flat Modern Column Header Bar
+        let hdr_inner = Rect::new(
+            table_card.left + 1,
+            table_card.top + 1,
+            table_card.right - 1,
+            self.header_rc.bottom,
+        );
+        fill_solid(hdc, hdr_inner, pal.header_bg);
+        fill_solid(hdc, Rect::new(hdr_inner.left, hdr_inner.bottom - 1, hdr_inner.right, hdr_inner.bottom), pal.border);
+
+        let (name_w, path_w, size_w, date_w) = self.column_widths();
+        let x_name = self.grid_rc.left;
+        let x_path = x_name + name_w;
+        let x_size = x_path + path_w;
+        let x_date = x_size + size_w;
+
+        let arrow = |f: SortField| -> &'static str {
+            if self.backend.sort_field == f {
+                match self.backend.sort_order {
+                    SortOrder::Asc => "  ▲",
+                    SortOrder::Desc => "  ▼",
+                }
+            } else {
+                ""
+            }
         };
-        let Some(row) = self.backend.get_row(idx).cloned() else {
+
+        let mut cols: Vec<(Rect, String, SortField, u32)> = vec![
+            (Rect::new(x_name, hdr_inner.top, x_path, hdr_inner.bottom - 1), format!("Name{}", arrow(SortField::Name)), SortField::Name, DT_LEFT),
+            (Rect::new(x_path, hdr_inner.top, x_size, hdr_inner.bottom - 1), format!("Path{}", arrow(SortField::Path)), SortField::Path, DT_LEFT),
+        ];
+        if size_w > 0 {
+            cols.push((Rect::new(x_size, hdr_inner.top, x_date, hdr_inner.bottom - 1), format!("Size{}", arrow(SortField::Size)), SortField::Size, DT_RIGHT));
+        }
+        if date_w > 0 {
+            cols.push((Rect::new(x_date, hdr_inner.top, self.grid_rc.right, hdr_inner.bottom - 1), format!("Date Modified{}", arrow(SortField::DateModified)), SortField::DateModified, DT_LEFT));
+        }
+        for (crc, title, field, align) in cols {
+            let hov = self.hover_target == HitTarget::ColHeader(field);
+            if hov {
+                fill_solid(hdc, crc, pal.surface_hover);
+            }
+            let text_rc = Rect::new(crc.left + self.sc(12), crc.top, crc.right - self.sc(10), crc.bottom);
+            let col_color = if self.backend.sort_field == field { pal.accent_text } else { pal.text_secondary };
+            draw_text(hdc, self.font_small, col_color, &title, text_rc, align | DT_VCENTER | DT_SINGLELINE);
+            self.click_rects.push(ClickRect { rc: crc, target: HitTarget::ColHeader(field) });
+        }
+
+        // 5. Virtual Result Rows
+        let vis = self.visible_rows();
+        let total = self.backend.total_matches;
+        let needle_lower: String = self
+            .backend
+            .current_query
+            .split_whitespace()
+            .find(|t| !t.starts_with('!') && !t.contains(':') && !t.contains('*') && !t.contains('?'))
+            .unwrap_or("")
+            .to_lowercase();
+
+        if total == 0 {
+            let empty_msg = if self.backend.status.indexing {
+                "Scanning drives in background — results will appear automatically..."
+            } else if self.backend.current_query.is_empty() {
+                "Type to search instantly across all drives"
+            } else {
+                "No matching files or folders"
+            };
+            draw_text(
+                hdc,
+                self.font_ui,
+                pal.text_muted,
+                empty_msg,
+                self.grid_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        } else {
+            let rh = self.row_height;
+            for i in 0..vis {
+                let row_idx = self.scroll_top + i;
+                if row_idx >= total {
+                    break;
+                }
+                let y0 = self.grid_rc.top + (i as i32) * rh;
+                let y1 = (y0 + rh).min(self.grid_rc.bottom - 1);
+                if y1 <= y0 {
+                    break;
+                }
+                let row_rc = Rect::new(self.grid_rc.left + 4, y0 + 1, self.grid_rc.right - 2, y1 - 1);
+                let is_sel = self.selected_row == Some(row_idx);
+                let is_hov = self.hover_target == HitTarget::Row(row_idx);
+
+                if is_sel {
+                    draw_round_box(hdc, row_rc, self.sc(6), pal.row_selected, pal.row_selected, 1);
+                    // Crisp cyan left selection indicator pill
+                    let bar = Rect::new(row_rc.left + 2, row_rc.top + self.sc(6), row_rc.left + self.sc(5), row_rc.bottom - self.sc(6));
+                    draw_round_box(hdc, bar, self.sc(3), pal.accent, pal.accent, 1);
+                } else if is_hov {
+                    draw_round_box(hdc, row_rc, self.sc(6), pal.row_hover, pal.row_hover, 1);
+                }
+
+                if let Some(row) = self.backend.get_row(row_idx).cloned() {
+                    // Color-coded modern file/folder badge
+                    let (badge_col, badge_txt) = badge_for_entry(&row.name, row.is_dir);
+                    let bw = self.sc(34);
+                    let bh = self.sc(18);
+                    let bx = x_name + self.sc(12);
+                    let by = y0 + (rh - bh) / 2;
+                    let brc = Rect::new(bx, by, bx + bw, by + bh);
+                    draw_round_box(hdc, brc, self.sc(5), badge_col, badge_col, 1);
+                    draw_text(hdc, self.font_badge, rgb(255, 255, 255), badge_txt, brc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+                    // Filename (with accent-highlighted matching substring!)
+                    let name_left = brc.right + self.sc(10);
+                    let name_rc = Rect::new(name_left, y0, x_path - self.sc(8), y1);
+                    let name_drawn_hi = if !needle_lower.is_empty() && row.name.is_ascii() {
+                        let lower = row.name.to_ascii_lowercase();
+                        if let Some(pos) = lower.find(&needle_lower) {
+                            let pre = &row.name[..pos];
+                            let hit = &row.name[pos..pos + needle_lower.len()];
+                            let post = &row.name[pos + needle_lower.len()..];
+                            let mut cur_x = name_rc.left;
+                            if !pre.is_empty() {
+                                let w1 = measure_text_w(hdc, self.font_ui, pre);
+                                draw_text(hdc, self.font_ui, pal.text, pre, Rect::new(cur_x, y0, name_rc.right, y1), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                                cur_x += w1;
+                            }
+                            if cur_x < name_rc.right {
+                                let w2 = measure_text_w(hdc, self.font_bold, hit);
+                                draw_text(hdc, self.font_bold, pal.accent_text, hit, Rect::new(cur_x, y0, name_rc.right, y1), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                                cur_x += w2;
+                            }
+                            if !post.is_empty() && cur_x < name_rc.right {
+                                draw_text(hdc, self.font_ui, pal.text, post, Rect::new(cur_x, y0, name_rc.right, y1), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if !name_drawn_hi {
+                        draw_text(hdc, self.font_ui, pal.text, &row.name, name_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    }
+
+                    // Path column
+                    let path_rc = Rect::new(x_path + self.sc(12), y0, x_size - self.sc(8), y1);
+                    draw_text(hdc, self.font_ui, pal.text_secondary, &row.parent_path, path_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+                    // Size column
+                    if size_w > 0 {
+                        let sz_str = format_size(row.size, row.is_dir);
+                        let sz_rc = Rect::new(x_size + self.sc(4), y0, x_date - self.sc(10), y1);
+                        draw_text(hdc, self.font_small, pal.text_secondary, &sz_str, sz_rc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                    }
+
+                    // Date Modified column
+                    if date_w > 0 {
+                        let dt_str = format_unix_ns(row.mtime_ns);
+                        let dt_rc = Rect::new(x_date + self.sc(12), y0, self.grid_rc.right - self.sc(6), y1);
+                        draw_text(hdc, self.font_small, pal.text_muted, &dt_str, dt_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    }
+                }
+
+                self.click_rects.push(ClickRect { rc: row_rc, target: HitTarget::Row(row_idx) });
+            }
+        }
+
+        // 6. Slim 2026 Custom Scrollbar
+        if total > vis {
+            let track = Rect::new(self.scroll_rc.left + 2, self.scroll_rc.top + 4, self.scroll_rc.right - 2, self.scroll_rc.bottom - 4);
+            fill_solid(hdc, track, pal.scroll_track);
+            let th = ((track.height() as f64) * (vis as f64 / total as f64)).max(self.sc(28) as f64) as i32;
+            let max_s = (total - vis).max(1) as f64;
+            let ratio = (self.scroll_top as f64 / max_s).clamp(0.0, 1.0);
+            let ty = track.top + ((track.height() - th) as f64 * ratio) as i32;
+            let thumb = Rect::new(track.left + 1, ty, track.right - 1, (ty + th).min(track.bottom));
+            draw_round_box(hdc, thumb, self.sc(6), pal.scroll_thumb, pal.scroll_thumb, 1);
+            self.click_rects.push(ClickRect { rc: self.scroll_rc, target: HitTarget::ScrollTrack });
+        }
+
+        // 7. Modern 2026 Bottom Status Bar
+        fill_solid(hdc, self.status_rc, pal.bg);
+        let st = &self.backend.status;
+        let dot_col = if st.indexing { pal.status_warn } else { pal.status_ok };
+        let dot_sz = self.sc(8);
+        let dot_x = self.sc(18);
+        let dot_y = self.status_rc.top + (self.status_rc.height() - dot_sz) / 2;
+        unsafe {
+            let br = CreateSolidBrush(dot_col);
+            let pen = CreatePen(PS_SOLID, 1, dot_col);
+            let ob = SelectObject(hdc, br);
+            let op = SelectObject(hdc, pen);
+            Ellipse(hdc, dot_x, dot_y, dot_x + dot_sz, dot_y + dot_sz);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            DeleteObject(br);
+            DeleteObject(pen);
+        }
+
+        let mode_str = if self.backend.using_service {
+            if st.indexing { "FindItService · Indexing drives..." } else { "FindItService" }
+        } else if st.indexing {
+            "Local Mode · Scanning all drives..."
+        } else {
+            "Local Mode"
+        };
+        let ms = self.backend.last_elapsed_us as f64 / 1000.0;
+        let left_status = format!(
+            "{} matches ({ms:.2} ms)   ·   {} items across {} drives   ·   {mode_str}",
+            format_commas(self.backend.total_matches),
+            format_commas(st.alive_entries),
+            st.online_volumes.max(self.backend.indexed_drives.len()),
+        );
+        draw_text(
+            hdc,
+            self.font_small,
+            pal.text_secondary,
+            &left_status,
+            Rect::new(dot_x + dot_sz + self.sc(8), self.status_rc.top, w - self.sc(150), self.status_rc.bottom),
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+
+        let right_status = format!("Hotkey: {}  ·  Ctrl+, Settings", self.hotkey_label);
+        draw_text(
+            hdc,
+            self.font_small,
+            pal.text_muted,
+            &right_status,
+            Rect::new(w - self.sc(230), self.status_rc.top, w - self.sc(16), self.status_rc.bottom),
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        // Blit offscreen frame to screen in 1 instant call.
+        unsafe {
+            BitBlt(hdc_win, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
+            SelectObject(hdc, old_bmp);
+            DeleteObject(bmp);
+            DeleteDC(hdc);
+            EndPaint(self.hwnd_main, &ps);
+        }
+    }
+
+    fn hit_test(&self, x: i32, y: i32) -> HitTarget {
+        for cr in self.click_rects.iter().rev() {
+            if cr.rc.contains(x, y) {
+                return cr.target;
+            }
+        }
+        HitTarget::None
+    }
+
+    fn scroll_to_mouse_y(&mut self, y: i32) {
+        let h = self.scroll_rc.height().max(1) as f64;
+        let ratio = ((y - self.scroll_rc.top) as f64 / h).clamp(0.0, 1.0);
+        self.scroll_top = (ratio * self.max_scroll() as f64).round() as usize;
+        self.clamp_scroll();
+        self.invalidate();
+    }
+
+    fn show_row_context_menu(&mut self, row_idx: usize) {
+        let Some(row) = self.backend.get_row(row_idx).cloned() else {
             return;
         };
         let mut pt = Point::default();
@@ -709,17 +1345,13 @@ impl AppState {
             GetCursorPos(&mut pt);
             let menu = CreatePopupMenu();
             AppendMenuW(menu, MF_STRING, IDM_OPEN as usize, wide_z("Open").as_ptr());
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                IDM_OPEN_FOLDER as usize,
-                wide_z("Open Folder in Explorer").as_ptr(),
-            );
+            AppendMenuW(menu, MF_STRING, IDM_OPEN_FOLDER as usize, wide_z("Open Folder in Explorer").as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
             AppendMenuW(menu, MF_STRING, IDM_COPY_PATH as usize, wide_z("Copy Full Path").as_ptr());
             AppendMenuW(menu, MF_STRING, IDM_COPY_NAME as usize, wide_z("Copy Name").as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
             AppendMenuW(menu, MF_STRING, IDM_RESCAN as usize, wide_z("Rescan All Drives").as_ptr());
+            AppendMenuW(menu, MF_STRING, IDM_SETTINGS as usize, wide_z("Settings...").as_ptr());
             let cmd = TrackPopupMenu(
                 menu,
                 TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
@@ -730,17 +1362,17 @@ impl AppState {
                 ptr::null(),
             ) as u32;
             DestroyMenu(menu);
-
             match cmd {
                 IDM_OPEN => open_path(self.hwnd_main, &row.full_path()),
                 IDM_OPEN_FOLDER => open_in_explorer(self.hwnd_main, &row.full_path()),
                 IDM_COPY_PATH => copy_to_clipboard(self.hwnd_main, &row.full_path()),
                 IDM_COPY_NAME => copy_to_clipboard(self.hwnd_main, &row.name),
                 IDM_RESCAN => {
-                    self.backend.trigger_rescan();
+                    self.backend.trigger_rescan(false);
                     self.backend.refresh_status();
-                    self.sync_list_and_status();
+                    self.invalidate();
                 }
+                IDM_SETTINGS => self.open_settings(),
                 _ => {}
             }
         }
@@ -754,6 +1386,7 @@ impl AppState {
             let menu = CreatePopupMenu();
             AppendMenuW(menu, MF_STRING, IDM_TRAY_SHOW as usize, wide_z("Open Find It").as_ptr());
             AppendMenuW(menu, MF_STRING, IDM_TRAY_RESCAN as usize, wide_z("Rescan All Drives").as_ptr());
+            AppendMenuW(menu, MF_STRING, IDM_TRAY_SETTINGS as usize, wide_z("Settings...").as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
             AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT as usize, wide_z("Exit Find It").as_ptr());
             let cmd = TrackPopupMenu(
@@ -769,9 +1402,13 @@ impl AppState {
             match cmd {
                 IDM_TRAY_SHOW => self.show_and_focus(),
                 IDM_TRAY_RESCAN => {
-                    self.backend.trigger_rescan();
+                    self.backend.trigger_rescan(false);
                     self.backend.refresh_status();
-                    self.sync_list_and_status();
+                    self.invalidate();
+                }
+                IDM_TRAY_SETTINGS => {
+                    self.show_and_focus();
+                    self.open_settings();
                 }
                 IDM_TRAY_EXIT => {
                     self.force_quit = true;
@@ -779,6 +1416,83 @@ impl AppState {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn handle_nav_key(&mut self, vk: usize) -> bool {
+        let ctrl = unsafe { GetKeyState(VK_CONTROL) } < 0;
+        if ctrl && vk == VK_OEM_COMMA {
+            self.open_settings();
+            return true;
+        }
+        if ctrl && vk == VK_F as usize {
+            unsafe {
+                SetFocus(self.hwnd_edit);
+                SendMessageW(self.hwnd_edit, EM_SETSEL, 0, -1);
+            }
+            return true;
+        }
+        let total = self.backend.total_matches;
+        match vk {
+            VK_DOWN => {
+                if total > 0 {
+                    let next = match self.selected_row {
+                        Some(cur) => (cur + 1).min(total - 1),
+                        None => 0,
+                    };
+                    self.selected_row = Some(next);
+                    self.ensure_selected_visible();
+                    self.invalidate();
+                }
+                true
+            }
+            VK_UP => {
+                if total > 0 {
+                    let prev = match self.selected_row {
+                        Some(cur) => cur.saturating_sub(1),
+                        None => 0,
+                    };
+                    self.selected_row = Some(prev);
+                    self.ensure_selected_visible();
+                    self.invalidate();
+                }
+                true
+            }
+            VK_NEXT => {
+                if total > 0 {
+                    let step = self.visible_rows();
+                    let next = self.selected_row.unwrap_or(0).saturating_add(step).min(total - 1);
+                    self.selected_row = Some(next);
+                    self.ensure_selected_visible();
+                    self.invalidate();
+                }
+                true
+            }
+            VK_PRIOR => {
+                if total > 0 {
+                    let step = self.visible_rows();
+                    let prev = self.selected_row.unwrap_or(0).saturating_sub(step);
+                    self.selected_row = Some(prev);
+                    self.ensure_selected_visible();
+                    self.invalidate();
+                }
+                true
+            }
+            VK_RETURN => {
+                if let Some(sel) = self.selected_row.or(if total > 0 { Some(0) } else { None }) {
+                    self.open_row_by_settings(sel);
+                }
+                true
+            }
+            VK_ESCAPE => {
+                if !self.backend.current_query.is_empty() {
+                    unsafe { SetWindowTextW(self.hwnd_edit, wide_z("").as_ptr()); }
+                } else if self.backend.settings.close_to_tray && self.tray_added {
+                    unsafe { ShowWindow(self.hwnd_main, SW_HIDE); }
+                }
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -797,51 +1511,8 @@ unsafe extern "system" fn edit_subclass_proc(
     if !state_ptr.is_null() {
         let state = unsafe { &mut *state_ptr };
         if msg == WM_KEYDOWN {
-            match w_param {
-                VK_DOWN => {
-                    if state.backend.total_matches > 0 {
-                        let item = LvItemW {
-                            mask: 0,
-                            i_item: 0,
-                            i_sub_item: 0,
-                            state: LVIS_FOCUSED | LVIS_SELECTED,
-                            state_mask: LVIS_FOCUSED | LVIS_SELECTED,
-                            psz_text: ptr::null_mut(),
-                            cch_text_max: 0,
-                            i_image: 0,
-                            l_param: 0,
-                            i_indent: 0,
-                            i_group_id: 0,
-                            c_columns: 0,
-                            pu_columns: ptr::null_mut(),
-                            pi_col_fmt: ptr::null_mut(),
-                            i_group: 0,
-                        };
-                        unsafe {
-                            SendMessageW(state.hwnd_list, LVM_SETITEMSTATE, 0, (&item as *const LvItemW) as isize);
-                            SendMessageW(state.hwnd_list, LVM_ENSUREVISIBLE, 0, 0);
-                            SetFocus(state.hwnd_list);
-                        }
-                    }
-                    return 0;
-                }
-                VK_RETURN => {
-                    state.open_selected();
-                    return 0;
-                }
-                VK_ESCAPE => {
-                    if !state.backend.current_query.is_empty() {
-                        unsafe {
-                            SetWindowTextW(hwnd, wide_z("").as_ptr());
-                        }
-                    } else {
-                        unsafe {
-                            ShowWindow(state.hwnd_main, SW_HIDE);
-                        }
-                    }
-                    return 0;
-                }
-                _ => {}
+            if state.handle_nav_key(w_param) {
+                return 0;
             }
         }
         return unsafe { CallWindowProcW(state.orig_edit_proc, hwnd, msg, w_param, l_param) };
@@ -862,122 +1533,192 @@ unsafe extern "system" fn main_wnd_proc(
     let state = unsafe { &mut *state_ptr };
 
     match msg {
+        WM_ERASEBKGND => 1,
         WM_SIZE => {
             state.layout();
+            state.clamp_scroll();
+            state.invalidate();
+            0
+        }
+        WM_PAINT => {
+            state.paint();
             0
         }
         WM_SETFOCUS => {
-            unsafe {
-                SetFocus(state.hwnd_edit);
-            }
+            unsafe { SetFocus(state.hwnd_edit); }
             0
         }
         WM_SETTINGCHANGE => {
-            state.apply_theme();
+            state.rebuild_fonts_and_theme();
+            state.layout();
+            state.invalidate();
             0
         }
         WM_CTLCOLOREDIT => {
             let hdc = w_param as *mut c_void;
-            let (bg, fg) = if state.dark_mode {
-                (rgb(45, 45, 48), rgb(245, 245, 245))
-            } else {
-                (rgb(255, 255, 255), rgb(20, 20, 20))
-            };
             unsafe {
-                SetBkColor(hdc, bg);
-                SetTextColor(hdc, fg);
+                SetBkColor(hdc, state.palette.surface);
+                SetTextColor(hdc, state.palette.text);
             }
             state.brush_edit as isize
-        }
-        WM_CTLCOLORSTATIC => {
-            let hdc = w_param as *mut c_void;
-            let (bg, fg) = if state.dark_mode {
-                (rgb(30, 30, 30), rgb(185, 185, 185))
-            } else {
-                (rgb(248, 248, 248), rgb(80, 80, 80))
-            };
-            unsafe {
-                SetBkColor(hdc, bg);
-                SetTextColor(hdc, fg);
-            }
-            state.brush_bg as isize
         }
         WM_COMMAND => {
             let id = w_param & 0xFFFF;
             let notif = ((w_param >> 16) & 0xFFFF) as u16;
-            if id == ID_EDIT_SEARCH && notif == EN_CHANGE {
-                state.run_current_edit_query();
-                return 0;
+            if id == ID_EDIT_SEARCH {
+                match notif {
+                    EN_CHANGE => state.run_edit_query(),
+                    EN_SETFOCUS => {
+                        state.edit_focused = true;
+                        state.invalidate();
+                    }
+                    EN_KILLFOCUS => {
+                        state.edit_focused = false;
+                        state.invalidate();
+                    }
+                    _ => {}
+                }
             }
             0
         }
-        WM_NOTIFY => {
-            if l_param == 0 {
+        WM_KEYDOWN => {
+            if w_param == VK_HOME && state.backend.total_matches > 0 {
+                state.selected_row = Some(0);
+                state.ensure_selected_visible();
+                state.invalidate();
                 return 0;
             }
-            let hdr = unsafe { &*(l_param as *const NmHdr) };
-            if hdr.id_from == ID_LIST_RESULTS {
-                if hdr.code == LVN_GETDISPINFOW {
-                    let disp = unsafe { &mut *(l_param as *mut NmLvDispInfoW) };
-                    if (disp.item.mask & LVIF_TEXT) != 0 && disp.item.i_item >= 0 {
-                        let row_idx = disp.item.i_item as usize;
-                        let col = disp.item.i_sub_item;
-                        let text = if let Some(row) = state.backend.get_row(row_idx) {
-                            match col {
-                                0 => row.name.clone(),
-                                1 => row.parent_path.clone(),
-                                2 => format_size(row.size, row.is_dir),
-                                3 => format_unix_ns(row.mtime_ns),
-                                _ => String::new(),
-                            }
-                        } else {
-                            String::new()
-                        };
-                        state.disp_buf.clear();
-                        state.disp_buf.extend(text.encode_utf16());
-                        state.disp_buf.push(0);
-                        if !disp.item.psz_text.is_null() && disp.item.cch_text_max > 0 {
-                            let max_chars = (disp.item.cch_text_max as usize).saturating_sub(1);
-                            let copy_len = (state.disp_buf.len() - 1).min(max_chars);
-                            unsafe {
-                                ptr::copy_nonoverlapping(
-                                    state.disp_buf.as_ptr(),
-                                    disp.item.psz_text,
-                                    copy_len,
-                                );
-                                *disp.item.psz_text.add(copy_len) = 0;
-                            }
-                        }
+            if w_param == VK_END && state.backend.total_matches > 0 {
+                state.selected_row = Some(state.backend.total_matches - 1);
+                state.ensure_selected_visible();
+                state.invalidate();
+                return 0;
+            }
+            state.handle_nav_key(w_param);
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((w_param >> 16) & 0xFFFF) as i16;
+            let lines: isize = if delta > 0 { -3 } else { 3 };
+            let next = (state.scroll_top as isize + lines).clamp(0, state.max_scroll() as isize) as usize;
+            if next != state.scroll_top {
+                state.scroll_top = next;
+                state.invalidate();
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            let x = (l_param & 0xFFFF) as i16 as i32;
+            let y = ((l_param >> 16) & 0xFFFF) as i16 as i32;
+            if !state.tracking_mouse {
+                let mut tme = TrackMouseEventStruct {
+                    cb_size: size_of::<TrackMouseEventStruct>() as u32,
+                    dw_flags: TME_LEAVE,
+                    hwnd_track: hwnd,
+                    dw_hover_time: 0,
+                };
+                unsafe { TrackMouseEvent(&mut tme); }
+                state.tracking_mouse = true;
+            }
+            if state.dragging_scroll {
+                state.scroll_to_mouse_y(y);
+                return 0;
+            }
+            let hit = state.hit_test(x, y);
+            if hit != state.hover_target {
+                state.hover_target = hit;
+                state.invalidate();
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            state.tracking_mouse = false;
+            if state.hover_target != HitTarget::None {
+                state.hover_target = HitTarget::None;
+                state.invalidate();
+            }
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let x = (l_param & 0xFFFF) as i16 as i32;
+            let y = ((l_param >> 16) & 0xFFFF) as i16 as i32;
+            match state.hit_test(x, y) {
+                HitTarget::ClearBtn => {
+                    unsafe {
+                        SetWindowTextW(state.hwnd_edit, wide_z("").as_ptr());
+                        SetFocus(state.hwnd_edit);
                     }
-                    return 0;
-                } else if hdr.code == LVN_COLUMNCLICK {
-                    let lv = unsafe { &*(l_param as *const NmListView) };
-                    let field = match lv.i_sub_item {
-                        1 => SortField::Path,
-                        2 => SortField::Size,
-                        3 => SortField::DateModified,
-                        _ => SortField::Name,
-                    };
-                    state.backend.set_sort(field);
-                    state.update_column_headers();
-                    state.sync_list_and_status();
-                    return 0;
-                } else if hdr.code == NM_DBLCLK || hdr.code == NM_RETURN {
-                    state.open_selected();
-                    return 0;
-                } else if hdr.code == NM_RCLICK {
-                    state.show_result_context_menu();
-                    return 0;
                 }
+                HitTarget::RescanBtn => {
+                    state.backend.trigger_rescan(false);
+                    state.backend.refresh_status();
+                    state.invalidate();
+                }
+                HitTarget::SettingsBtn => state.open_settings(),
+                HitTarget::CatChip(cat) => {
+                    state.backend.set_category(cat);
+                    state.scroll_top = 0;
+                    state.selected_row = if state.backend.total_matches > 0 { Some(0) } else { None };
+                    state.invalidate();
+                }
+                HitTarget::DriveChip(drv) => {
+                    state.backend.set_drive_filter(drv);
+                    state.scroll_top = 0;
+                    state.selected_row = if state.backend.total_matches > 0 { Some(0) } else { None };
+                    state.invalidate();
+                }
+                HitTarget::ColHeader(field) => {
+                    state.backend.set_sort(field);
+                    state.scroll_top = 0;
+                    state.invalidate();
+                }
+                HitTarget::Row(idx) => {
+                    state.selected_row = Some(idx);
+                    state.invalidate();
+                }
+                HitTarget::ScrollTrack => {
+                    state.dragging_scroll = true;
+                    unsafe { SetCapture(hwnd); }
+                    state.scroll_to_mouse_y(y);
+                }
+                HitTarget::None => {
+                    if state.search_pill_rc.contains(x, y) {
+                        unsafe { SetFocus(state.hwnd_edit); }
+                    }
+                }
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            if state.dragging_scroll {
+                state.dragging_scroll = false;
+                unsafe { ReleaseCapture(); }
+            }
+            0
+        }
+        WM_LBUTTONDBLCLK => {
+            let x = (l_param & 0xFFFF) as i16 as i32;
+            let y = ((l_param >> 16) & 0xFFFF) as i16 as i32;
+            if let HitTarget::Row(idx) = state.hit_test(x, y) {
+                state.selected_row = Some(idx);
+                state.open_row_by_settings(idx);
+            }
+            0
+        }
+        WM_RBUTTONUP => {
+            let x = (l_param & 0xFFFF) as i16 as i32;
+            let y = ((l_param >> 16) & 0xFFFF) as i16 as i32;
+            if let HitTarget::Row(idx) = state.hit_test(x, y) {
+                state.selected_row = Some(idx);
+                state.invalidate();
+                state.show_row_context_menu(idx);
             }
             0
         }
         WM_HOTKEY => {
             if w_param as i32 == ID_HOTKEY_SHOW {
                 if unsafe { IsWindowVisible(hwnd) } != 0 {
-                    unsafe {
-                        ShowWindow(hwnd, SW_HIDE);
-                    }
+                    unsafe { ShowWindow(hwnd, SW_HIDE); }
                 } else {
                     state.show_and_focus();
                 }
@@ -988,9 +1729,7 @@ unsafe extern "system" fn main_wnd_proc(
             let ev = (l_param as u32) & 0xFFFF;
             if ev == WM_LBUTTONUP {
                 if unsafe { IsWindowVisible(hwnd) } != 0 {
-                    unsafe {
-                        ShowWindow(hwnd, SW_HIDE);
-                    }
+                    unsafe { ShowWindow(hwnd, SW_HIDE); }
                 } else {
                     state.show_and_focus();
                 }
@@ -1000,30 +1739,29 @@ unsafe extern "system" fn main_wnd_proc(
             0
         }
         WM_TIMER => {
-            // Only poll lightweight status when the window is visible (0.0% idle CPU when hidden!).
             if w_param == ID_TIMER_STATUS && unsafe { IsWindowVisible(hwnd) } != 0 {
                 let prev_entries = state.backend.status.alive_entries;
                 let prev_indexing = state.backend.status.indexing;
+                let prev_vols = state.backend.status.online_volumes;
                 state.backend.refresh_status();
                 if state.backend.status.alive_entries != prev_entries
                     || state.backend.status.indexing != prev_indexing
+                    || state.backend.status.online_volumes != prev_vols
                 {
-                    state.backend.run_query(&state.backend.current_query.clone());
-                    state.sync_list_and_status();
+                    let q = state.backend.current_query.clone();
+                    state.backend.run_query(&q);
+                    state.clamp_scroll();
+                    state.invalidate();
                 }
             }
             0
         }
         WM_CLOSE => {
-            if !state.force_quit && state.tray_added {
-                unsafe {
-                    ShowWindow(hwnd, SW_HIDE);
-                }
+            if !state.force_quit && state.backend.settings.close_to_tray && state.tray_added {
+                unsafe { ShowWindow(hwnd, SW_HIDE); }
                 return 0;
             }
-            unsafe {
-                DestroyWindow(hwnd);
-            }
+            unsafe { DestroyWindow(hwnd); }
             0
         }
         WM_DESTROY => {
@@ -1032,23 +1770,22 @@ unsafe extern "system" fn main_wnd_proc(
                 UnregisterHotKey(hwnd, ID_HOTKEY_SHOW);
             }
             state.remove_tray_icon();
-            unsafe {
-                if !state.font_ui.is_null() {
-                    DeleteObject(state.font_ui);
+            for h in [
+                state.font_ui,
+                state.font_bold,
+                state.font_search,
+                state.font_small,
+                state.font_badge,
+                state.brush_edit,
+            ] {
+                if !h.is_null() {
+                    unsafe { DeleteObject(h); }
                 }
-                if !state.font_search.is_null() {
-                    DeleteObject(state.font_search);
-                }
-                if !state.brush_bg.is_null() {
-                    DeleteObject(state.brush_bg);
-                }
-                if !state.brush_edit.is_null() {
-                    DeleteObject(state.brush_edit);
-                }
-                PostQuitMessage(0);
             }
+            unsafe { PostQuitMessage(0); }
             0
         }
+        WM_KILLFOCUS => 0,
         _ => unsafe { DefWindowProcW(hwnd, msg, w_param, l_param) },
     }
 }
@@ -1060,44 +1797,40 @@ fn main() {
 
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let icc = InitCommonControlsEx {
-            dw_size: size_of::<InitCommonControlsEx>() as u32,
-            dw_icc: ICC_LISTVIEW_CLASSES,
-        };
-        InitCommonControlsEx(&icc);
     }
 
     let hinst = unsafe { GetModuleHandleW(ptr::null()) };
-    let class_name = wide_z("FindItMainWindow");
+    // Load our custom multi-resolution 2026 Binoculars icon embedded as Resource ID 1!
+    let hicon_big = unsafe { LoadImageW(hinst, 1 as *const u16, 1, 32, 32, 0) };
+    let hicon_small = unsafe { LoadImageW(hinst, 1 as *const u16, 1, 16, 16, 0) };
+
+    let class_name = wide_z("FindItMainWindow2026");
     let wc = WndClassExW {
         cb_size: size_of::<WndClassExW>() as u32,
-        style: 0,
+        style: CS_DBLCLKS,
         lpfn_wnd_proc: main_wnd_proc,
         cb_cls_extra: 0,
         cb_wnd_extra: 0,
         h_instance: hinst,
-        h_icon: unsafe { LoadIconW(ptr::null_mut(), 32512 as *const u16) },
-        h_cursor: unsafe { LoadCursorW(ptr::null_mut(), 32512 as *const u16) }, // IDC_ARROW
+        h_icon: hicon_big,
+        h_cursor: unsafe { LoadCursorW(ptr::null_mut(), 32512 as *const u16) },
         hbr_background: ptr::null_mut(),
         lpsz_menu_name: ptr::null(),
         lpsz_class_name: class_name.as_ptr(),
-        h_icon_sm: ptr::null_mut(),
+        h_icon_sm: hicon_small,
     };
-    unsafe {
-        RegisterClassExW(&wc);
-    }
+    unsafe { RegisterClassExW(&wc); }
 
-    let title = wide_z("Find It — Instant File Search");
     let hwnd = unsafe {
         CreateWindowExW(
             0,
             class_name.as_ptr(),
-            title.as_ptr(),
+            wide_z("Find It").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            120,
-            100,
-            1040,
-            660,
+            110,
+            80,
+            1120,
+            720,
             ptr::null_mut(),
             ptr::null_mut(),
             hinst,
@@ -1108,146 +1841,62 @@ fn main() {
         return;
     }
 
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
-    let scale = |px: i32| (px * dpi) / 96;
-    let font_face = wide_z("Segoe UI");
-    let font_ui = unsafe {
-        CreateFontW(-scale(14), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, font_face.as_ptr())
-    };
-    let font_search = unsafe {
-        CreateFontW(-scale(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, font_face.as_ptr())
-    };
-
     let hwnd_edit = unsafe {
         CreateWindowExW(
             0,
             wide_z("EDIT").as_ptr(),
             ptr::null(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
-            10,
-            10,
-            800,
-            32,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+            40,
+            20,
+            600,
+            26,
             hwnd,
             ID_EDIT_SEARCH as *mut c_void,
             hinst,
             ptr::null_mut(),
         )
     };
-    let hwnd_list = unsafe {
-        CreateWindowExW(
-            0,
-            wide_z("SysListView32").as_ptr(),
-            ptr::null(),
-            WS_CHILD
-                | WS_VISIBLE
-                | WS_TABSTOP
-                | WS_BORDER
-                | LVS_REPORT
-                | LVS_OWNERDATA
-                | LVS_SINGLESEL
-                | LVS_SHOWSELALWAYS,
-            10,
-            50,
-            800,
-            520,
-            hwnd,
-            ID_LIST_RESULTS as *mut c_void,
-            hinst,
-            ptr::null_mut(),
-        )
-    };
-    let hwnd_status = unsafe {
-        CreateWindowExW(
-            0,
-            wide_z("STATIC").as_ptr(),
-            wide_z("Ready").as_ptr(),
-            WS_CHILD | WS_VISIBLE,
-            10,
-            580,
-            800,
-            24,
-            hwnd,
-            ID_STATUS_LABEL as *mut c_void,
-            hinst,
-            ptr::null_mut(),
-        )
-    };
-
     unsafe {
-        SendMessageW(hwnd_edit, WM_SETFONT, font_search as usize, 1);
-        SendMessageW(hwnd_list, WM_SETFONT, font_ui as usize, 1);
-        SendMessageW(hwnd_status, WM_SETFONT, font_ui as usize, 1);
-        let cue = wide_z("Search files across NTFS, APFS, HFS+, and USB drives... (e.g. *.mp4, ext:pdf, E:, folder:)");
+        let cue = wide_z("Search files across all NTFS, APFS, HFS+, and USB drives...  (e.g. *.mp4, E:, folder:)");
         SendMessageW(hwnd_edit, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
-        SendMessageW(
-            hwnd_list,
-            LVM_SETEXTENDEDLISTVIEWSTYLE,
-            LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER,
-            (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize,
-        );
     }
 
-    // Insert 4 virtual columns.
-    let cols = [
-        ("Name", scale(280), LVCFMT_LEFT),
-        ("Path", scale(440), LVCFMT_LEFT),
-        ("Size", scale(100), LVCFMT_RIGHT),
-        ("Date Modified", scale(150), LVCFMT_LEFT),
-    ];
-    for (i, (name, width, fmt)) in cols.iter().enumerate() {
-        let mut w = wide_z(name);
-        let col = LvColumnW {
-            mask: LVCF_FMT | LVCF_WIDTH | LVCF_TEXT,
-            fmt: *fmt,
-            cx: *width,
-            psz_text: w.as_mut_ptr(),
-            cch_text_max: w.len() as i32,
-            i_sub_item: i as i32,
-            i_image: 0,
-            i_order: 0,
-            cx_min: 0,
-            cx_default: 0,
-            cx_ideal: 0,
-        };
-        unsafe {
-            SendMessageW(hwnd_list, LVM_INSERTCOLUMNW, i, (&col as *const LvColumnW) as isize);
-        }
-    }
-
-    // Register global hotkey: Alt+Space (fallback to Ctrl+Alt+F if Alt+Space is taken).
-    let hotkey_label = if unsafe { RegisterHotKey(hwnd, ID_HOTKEY_SHOW, MOD_ALT | MOD_NOREPEAT, VK_SPACE) } != 0 {
-        "Alt+Space"
-    } else if unsafe {
-        RegisterHotKey(
-            hwnd,
-            ID_HOTKEY_SHOW,
-            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-            VK_F,
-        )
-    } != 0
-    {
-        "Ctrl+Alt+F"
-    } else {
-        "None"
-    };
+    let backend = SearchBackend::new(!smoke_test);
+    let palette = Palette::for_mode(backend.settings.theme);
 
     let state = Box::new(AppState {
         hwnd_main: hwnd,
         hwnd_edit,
-        hwnd_list,
-        hwnd_status,
         orig_edit_proc: 0,
-        font_ui,
-        font_search,
-        brush_bg: ptr::null_mut(),
+        hicon_small,
+        palette,
+        font_ui: ptr::null_mut(),
+        font_bold: ptr::null_mut(),
+        font_search: ptr::null_mut(),
+        font_small: ptr::null_mut(),
+        font_badge: ptr::null_mut(),
         brush_edit: ptr::null_mut(),
-        dark_mode: false,
-        hotkey_label,
+        edit_focused: true,
+        hotkey_label: "Alt+Space".to_string(),
         tray_added: false,
         force_quit: smoke_test,
-        backend: SearchBackend::new(!smoke_test),
-        disp_buf: Vec::with_capacity(260),
+        backend,
+        scroll_top: 0,
+        selected_row: None,
+        hover_target: HitTarget::None,
+        dragging_scroll: false,
+        tracking_mouse: false,
+        search_pill_rc: Rect::default(),
+        clear_btn_rc: Rect::default(),
+        rescan_btn_rc: Rect::default(),
+        settings_btn_rc: Rect::default(),
+        header_rc: Rect::default(),
+        grid_rc: Rect::default(),
+        scroll_rc: Rect::default(),
+        status_rc: Rect::default(),
+        row_height: 36,
+        click_rects: Vec::with_capacity(64),
     });
 
     let state_raw = Box::into_raw(state);
@@ -1256,19 +1905,21 @@ fn main() {
         SetWindowLongPtrW(hwnd_edit, GWLP_USERDATA, state_raw as isize);
         (*state_raw).orig_edit_proc =
             SetWindowLongPtrW(hwnd_edit, GWLP_WNDPROC, edit_subclass_proc as *const () as isize);
-        (*state_raw).apply_theme();
+        (*state_raw).rebuild_fonts_and_theme();
         (*state_raw).layout();
-        (*state_raw).update_column_headers();
         if !smoke_test {
+            (*state_raw).register_configured_hotkey();
             (*state_raw).add_tray_icon();
             (*state_raw).backend.run_query("");
-            (*state_raw).sync_list_and_status();
-            SetTimer(hwnd, ID_TIMER_STATUS, 1500, ptr::null_mut());
-            if !start_minimized {
+            if (*state_raw).backend.total_matches > 0 {
+                (*state_raw).selected_row = Some(0);
+            }
+            SetTimer(hwnd, ID_TIMER_STATUS, 1200, ptr::null_mut());
+            let should_hide = start_minimized && (*state_raw).backend.settings.start_minimized;
+            if !should_hide {
                 (*state_raw).show_and_focus();
             }
         } else {
-            // Smoke test verifies window, ListView, DPI, theme, and clean destruction without flashing UI.
             DestroyWindow(hwnd);
         }
     }

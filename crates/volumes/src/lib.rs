@@ -5,8 +5,10 @@
 
 pub mod apfs_reader;
 pub mod cache;
+pub mod drives;
 pub mod exfat;
 pub mod ipc_proto;
 pub mod macfs;
 pub mod ntfs;
 pub mod pnp;
+pub mod settings;

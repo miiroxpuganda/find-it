@@ -4,10 +4,9 @@ Fast, lightweight, native Windows file search (like Voidtools *Everything*) writ
 
 ## Features
 - **Instant search-as-you-type:** Pure in-RAM parallel query engine with L3-cache character bitmask pre-filtering (0 disk reads while typing).
-- **Windows NTFS drives (`C:\`, `D:\`, etc.):** Reads the NTFS Master File Table (MFT) directly via `FSCTL_ENUM_USN_DATA` and tracks live changes via the kernel-blocking overlapped USN Change Journal (`FSCTL_READ_USN_JOURNAL`).
-- **Mac APFS & HFS+ drives (via `APFS Reader`):** Automatically detects mounted Mac drives from `ApfsReaderService` (`\\.\pipe\ApfsReaderService`), indexes them in RAM, and binds results to their live drive letters so double-clicking opens files immediately.
-- **exFAT / FAT32 / USB drives:** Auto-detects plugged-in drives via event-driven Windows Plug-and-Play (`WM_DEVICECHANGE` + `GUID_DEVINTERFACE_DISK`), scans quickly with `FindFirstFileExW(LARGE_FETCH)`, and removes cleanly on unplug.
-- **Native Windows 11 UI:** Virtual `SysListView32` (`LVS_OWNERDATA`), Dark/Light theme, Per-Monitor v2 HiDPI, System Tray icon, global hotkey (`Alt+Space`, fallback `Ctrl+Alt+F`), sortable columns, double-click to open, and Explorer right-click menu.
+- **All Mounted Drives Automatically:** Discovers and indexes EVERY mounted fixed & removable drive — Windows **NTFS** (direct MFT + live USN Change Journal), **APFS & HFS+/HFSX** (mounted via `APFS Reader`), **exFAT / FAT32 / USB / ReFS** — scanning drives concurrently in background threads without blocking search.
+- **2026 Native Windows 11 UI:** Custom-painted double-buffered Fluent interface (zero 1998 gray ListView chrome, zero flicker), rounded search pill with custom **Binoculars** icon, clickable quick-filter chips (`All`, `Folders`, `Docs`, `Images`, `Videos`, `Audio`, `Code`, `Archives`), live per-drive filter chips (`C:`, `D:`, `E: (APFS)`, `F: (APFS)`), bold query-match highlighting, Dark (Obsidian) & Light (Daylight) themes, Per-Monitor v2 HiDPI, System Tray icon, and customizable global hotkey (`Alt+Space`).
+- **Complete Settings Dialog (`⚙ Settings` / `Ctrl+,`):** Configure theme, text size, columns, global hotkey, double-click behavior, match-path / case-sensitive / hidden-files toggles, per-drive enable/disable checkboxes, excluded folder names, and one-click index rebuild.
 - **Background `LocalSystem` Service:** Runs automatically on boot with zero UAC popups on launch and saves a checksummed binary index cache (`findit.db`).
 - **Strictly read-only:** Every volume handle opens with `GENERIC_READ` only — zero disk write or repair code.
 

@@ -265,6 +265,7 @@ fn sorting_and_limits() {
             sort_order: SortOrder::Desc,
             limit: Some(2),
             parallel: false,
+            ..Default::default()
         },
         None,
     );
@@ -279,6 +280,7 @@ fn sorting_and_limits() {
             sort_order: SortOrder::Asc,
             limit: Some(2),
             parallel: false,
+            ..Default::default()
         },
         None,
     );
@@ -292,6 +294,7 @@ fn sorting_and_limits() {
             sort_order: SortOrder::Asc,
             limit: None,
             parallel: false,
+            ..Default::default()
         },
         None,
     );

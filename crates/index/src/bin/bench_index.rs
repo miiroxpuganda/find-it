@@ -189,6 +189,7 @@ fn main() {
                 sort_order: SortOrder::Desc,
                 limit: Some(500),
                 parallel: true,
+                ..Default::default()
             },
         ),
     ];

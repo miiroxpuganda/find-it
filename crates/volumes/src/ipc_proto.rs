@@ -49,6 +49,20 @@ pub struct StatusInfo {
     pub ram_bytes: usize,
 }
 
+/// Summary of one indexed drive returned by `DRIVES` IPC command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveInfoRow {
+    pub root_path: String,
+    pub label: String,
+    pub kind: String,
+    pub online: bool,
+}
+
+/// Query option bitflags packed into `QUERY2` requests.
+pub const QFLAG_HIDE_HIDDEN: u32 = 1 << 0;
+pub const QFLAG_MATCH_PATH: u32 = 1 << 1;
+pub const QFLAG_CASE_SENSITIVE: u32 = 1 << 2;
+
 pub fn escape_field(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -134,6 +148,67 @@ pub fn encode_query_request(
         count,
         escape_field(query)
     )
+}
+
+pub fn encode_query_request_flags(
+    sort_field: SortField,
+    sort_order: SortOrder,
+    offset: usize,
+    count: usize,
+    flags: u32,
+    query: &str,
+) -> String {
+    format!(
+        "QUERY2\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        sort_field_to_str(sort_field),
+        sort_order_to_str(sort_order),
+        offset,
+        count,
+        flags,
+        escape_field(query)
+    )
+}
+
+pub fn encode_drives_response(drives: &[DriveInfoRow]) -> String {
+    let mut out = format!("DRIVES\t{}\n", drives.len());
+    use std::fmt::Write;
+    for d in drives {
+        let _ = writeln!(
+            &mut out,
+            "{}\t{}\t{}\t{}",
+            escape_field(&d.root_path),
+            escape_field(&d.label),
+            escape_field(&d.kind),
+            if d.online { 1 } else { 0 }
+        );
+    }
+    out
+}
+
+pub fn decode_drives_response(text: &str) -> Option<Vec<DriveInfoRow>> {
+    let mut lines = text.lines();
+    let hdr = lines.next()?;
+    let parts: Vec<&str> = hdr.split('\t').collect();
+    if parts.len() < 2 || parts[0] != "DRIVES" {
+        return None;
+    }
+    let mut out = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        out.push(DriveInfoRow {
+            root_path: unescape_field(cols[0]),
+            label: unescape_field(cols[1]),
+            kind: unescape_field(cols[2]),
+            online: cols[3] == "1",
+        });
+    }
+    Some(out)
 }
 
 pub fn encode_query_response(resp: &QueryResponse) -> String {
@@ -352,6 +427,33 @@ pub fn pipe_query(
     decode_query_response(&resp)
 }
 
+pub fn pipe_query_with_flags(
+    pipe_name: &str,
+    sort_field: SortField,
+    sort_order: SortOrder,
+    offset: usize,
+    count: usize,
+    flags: u32,
+    query: &str,
+) -> Option<QueryResponse> {
+    let req = encode_query_request_flags(sort_field, sort_order, offset, count, flags, query);
+    let resp = send_pipe_request(pipe_name, &req)?;
+    decode_query_response(&resp)
+}
+
+pub fn pipe_drives(pipe_name: &str) -> Option<Vec<DriveInfoRow>> {
+    let resp = send_pipe_request(pipe_name, "DRIVES\n")?;
+    decode_drives_response(&resp)
+}
+
 pub fn pipe_rescan(pipe_name: &str) -> bool {
     send_pipe_request(pipe_name, "RESCAN\n").is_some()
+}
+
+pub fn pipe_reload_config(pipe_name: &str) -> bool {
+    send_pipe_request(pipe_name, "RELOAD_CONFIG\n").is_some()
+}
+
+pub fn pipe_rebuild(pipe_name: &str) -> bool {
+    send_pipe_request(pipe_name, "REBUILD\n").is_some()
 }

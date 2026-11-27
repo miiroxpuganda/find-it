@@ -6,8 +6,8 @@
 
 use crate::engine::IndexEngine;
 use findit_volumes::ipc_proto::{
-    encode_query_response, encode_status_response, sort_field_from_str, sort_order_from_str,
-    unescape_field,
+    encode_drives_response, encode_query_response, encode_status_response, sort_field_from_str,
+    sort_order_from_str, unescape_field,
 };
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -216,9 +216,33 @@ fn dispatch(line: &str, engine: &Arc<IndexEngine>) -> String {
     if line == "STATUS" || line.is_empty() {
         return encode_status_response(&engine.status());
     }
+    if line == "DRIVES" {
+        return encode_drives_response(&engine.drives());
+    }
     if line == "RESCAN" {
-        engine.trigger_rescan();
+        engine.trigger_rescan(false);
         return encode_status_response(&engine.status());
+    }
+    if line == "REBUILD" {
+        engine.trigger_rescan(true);
+        return encode_status_response(&engine.status());
+    }
+    if line == "RELOAD_CONFIG" {
+        engine.reload_settings_and_sync();
+        return encode_status_response(&engine.status());
+    }
+    if let Some(rest) = line.strip_prefix("QUERY2\t") {
+        let parts: Vec<&str> = rest.splitn(6, '\t').collect();
+        if parts.len() == 6 {
+            let field = sort_field_from_str(parts[0]);
+            let order = sort_order_from_str(parts[1]);
+            let offset = parts[2].parse::<usize>().unwrap_or(0);
+            let count = parts[3].parse::<usize>().unwrap_or(500);
+            let flags = parts[4].parse::<u32>().unwrap_or(0);
+            let query = unescape_field(parts[5]);
+            let resp = engine.query(field, order, offset, count, flags, &query);
+            return encode_query_response(&resp);
+        }
     }
     if let Some(rest) = line.strip_prefix("QUERY\t") {
         let parts: Vec<&str> = rest.splitn(5, '\t').collect();
@@ -228,7 +252,7 @@ fn dispatch(line: &str, engine: &Arc<IndexEngine>) -> String {
             let offset = parts[2].parse::<usize>().unwrap_or(0);
             let count = parts[3].parse::<usize>().unwrap_or(500);
             let query = unescape_field(parts[4]);
-            let resp = engine.query(field, order, offset, count, &query);
+            let resp = engine.query(field, order, offset, count, 0, &query);
             return encode_query_response(&resp);
         }
     }

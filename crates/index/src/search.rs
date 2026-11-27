@@ -31,6 +31,12 @@ pub struct SearchOptions {
     pub limit: Option<usize>,
     /// Enable multi-threaded scan for large indexes (>= 32,768 slots).
     pub parallel: bool,
+    /// Hide entries flagged hidden or system.
+    pub hide_hidden: bool,
+    /// Match plain query terms against the full path instead of filename only.
+    pub match_path: bool,
+    /// Enforce exact case matching for plain substring terms.
+    pub case_sensitive: bool,
 }
 
 impl Default for SearchOptions {
@@ -40,6 +46,9 @@ impl Default for SearchOptions {
             sort_order: SortOrder::Asc,
             limit: None,
             parallel: true,
+            hide_hidden: false,
+            match_path: false,
+            case_sensitive: false,
         }
     }
 }
@@ -103,7 +112,7 @@ impl FileIndex {
         };
 
         let mut matches = if threads <= 1 {
-            self.scan_range(0, total_slots, query, cancel)
+            self.scan_range(0, total_slots, query, options, cancel)
         } else {
             let chunk_size = total_slots.div_ceil(threads);
             let chunks: Vec<Vec<u32>> = std::thread::scope(|s| {
@@ -114,7 +123,7 @@ impl FileIndex {
                         break;
                     }
                     let hi = (lo + chunk_size).min(total_slots);
-                    handles.push(s.spawn(move || self.scan_range(lo, hi, query, cancel)));
+                    handles.push(s.spawn(move || self.scan_range(lo, hi, query, options, cancel)));
                 }
                 handles
                     .into_iter()
@@ -154,6 +163,7 @@ impl FileIndex {
         start: usize,
         end: usize,
         query: &CompiledQuery,
+        options: SearchOptions,
         cancel: Option<&AtomicBool>,
     ) -> Vec<u32> {
         let mut out = Vec::with_capacity(256);
@@ -161,8 +171,10 @@ impl FileIndex {
         let hot = &self.hot;
         let lower_arena = &self.lower_arena;
 
-        let req_mask = query.required_mask;
-        let min_name_len = query.min_name_len;
+        // When match_path is enabled, plain filename terms may match inside parent folder names,
+        // so disable filename-only char_mask & min_name_len rejection.
+        let req_mask = if options.match_path { 0 } else { query.required_mask };
+        let min_name_len = if options.match_path { 0 } else { query.min_name_len };
         let has_path_terms = !query.path_terms.is_empty();
         let has_name_terms = !query.name_terms.is_empty();
         let allowed_vols = query.allowed_volumes.as_deref();
@@ -170,6 +182,28 @@ impl FileIndex {
         let allowed_exts = query.allowed_exts.as_deref();
         let excluded_exts = query.excluded_exts.as_slice();
         let kind = query.kind;
+        let hide_hidden = options.hide_hidden;
+        let case_sensitive = options.case_sensitive;
+        let raw_tokens: Vec<&str> = if case_sensitive {
+            query
+                .raw
+                .split_whitespace()
+                .filter(|t| {
+                    let l = t.to_ascii_lowercase();
+                    !l.starts_with('!')
+                        && !l.starts_with("ext:")
+                        && !l.starts_with("path:")
+                        && l != "folder:"
+                        && l != "dir:"
+                        && l != "file:"
+                        && !l.contains('*')
+                        && !l.contains('?')
+                        && !(l.len() <= 3 && l.as_bytes().get(1) == Some(&b':'))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let mut path_buf = String::new();
         let mut chain_buf = Vec::new();
@@ -186,6 +220,9 @@ impl FileIndex {
 
             let slot: HotEntry = hot[i];
             if (slot.flags & EntryFlags::ALIVE) == 0 {
+                continue;
+            }
+            if hide_hidden && (slot.flags & (EntryFlags::IS_HIDDEN | EntryFlags::IS_SYSTEM)) != 0 {
                 continue;
             }
 
@@ -233,29 +270,52 @@ impl FileIndex {
                 continue;
             }
 
-            // Filename terms.
+            // Filename terms (or full path when `options.match_path` is enabled).
             if has_name_terms {
-                let lower_bytes: &[u8] = if (slot.flags & EntryFlags::LOWER_OVERFLOW) == 0 {
-                    let off = slot.name_off as usize;
-                    let len = slot.name_len as usize;
-                    &lower_arena[off..off + len]
-                } else {
-                    self.lower_overflow
-                        .get(&(i as u32))
-                        .map(|s| s.as_bytes())
-                        .unwrap_or(b"")
-                };
-
                 let mut matched = true;
-                for term in &query.name_terms {
-                    let hit = term.matcher.matches(lower_bytes);
-                    if hit == term.negated {
-                        matched = false;
-                        break;
+                if options.match_path {
+                    self.full_path_lower_into(i as u32, &mut path_buf, &mut chain_buf);
+                    let target = path_buf.as_bytes();
+                    for term in &query.name_terms {
+                        let hit = term.matcher.matches(target);
+                        if hit == term.negated {
+                            matched = false;
+                            break;
+                        }
+                    }
+                } else {
+                    let lower_bytes: &[u8] = if (slot.flags & EntryFlags::LOWER_OVERFLOW) == 0 {
+                        let off = slot.name_off as usize;
+                        let len = slot.name_len as usize;
+                        &lower_arena[off..off + len]
+                    } else {
+                        self.lower_overflow
+                            .get(&(i as u32))
+                            .map(|s| s.as_bytes())
+                            .unwrap_or(b"")
+                    };
+
+                    for term in &query.name_terms {
+                        let hit = term.matcher.matches(lower_bytes);
+                        if hit == term.negated {
+                            matched = false;
+                            break;
+                        }
                     }
                 }
                 if !matched {
                     continue;
+                }
+                if case_sensitive && !raw_tokens.is_empty() {
+                    let exact = if options.match_path {
+                        self.full_path_into(i as u32, &mut path_buf, &mut chain_buf);
+                        path_buf.as_str()
+                    } else {
+                        self.name(i as u32)
+                    };
+                    if !raw_tokens.iter().all(|tok| exact.contains(tok)) {
+                        continue;
+                    }
                 }
             }
 

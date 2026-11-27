@@ -83,3 +83,65 @@ fn pnp_drive_mask_decoding() {
     assert_eq!(drive_mask_to_letters(mask), vec!['C', 'E', 'Z']);
     assert!(drive_mask_to_letters(0).is_empty());
 }
+
+#[test]
+fn settings_roundtrip_and_drive_classification() {
+    use findit_volumes::drives::classify_fs_name;
+    use findit_volumes::exfat::{commit_detached_scan, scan_directory_tree_detached};
+    use findit_volumes::settings::{AppSettings, DoubleClickAction, HotkeyPreset, ThemeMode};
+
+    assert_eq!(classify_fs_name("NTFS"), VolumeKind::Ntfs);
+    assert_eq!(classify_fs_name("exFAT"), VolumeKind::ExFat);
+    assert_eq!(classify_fs_name("APFS"), VolumeKind::Apfs);
+    assert_eq!(classify_fs_name("HFS+"), VolumeKind::HfsPlus);
+    assert_eq!(classify_fs_name("FAT32"), VolumeKind::Fat32);
+
+    let cfg_path = tmp_dir("settings_test").join("settings.ini");
+    let mut s = AppSettings::default();
+    s.theme = ThemeMode::Dark;
+    s.hotkey = HotkeyPreset::CtrlShiftF;
+    s.font_size = 16;
+    s.match_path = true;
+    s.case_sensitive = true;
+    s.show_hidden = true;
+    s.double_click_action = DoubleClickAction::OpenFolder;
+    s.set_drive_enabled('G', false);
+    s.set_excluded_folders_from_str("node_modules; .git; target");
+    s.save_to(&cfg_path).expect("save settings");
+
+    let loaded = AppSettings::load_from(&cfg_path).expect("load settings");
+    assert_eq!(loaded.theme, ThemeMode::Dark);
+    assert_eq!(loaded.hotkey, HotkeyPreset::CtrlShiftF);
+    assert_eq!(loaded.font_size, 16);
+    assert!(loaded.match_path);
+    assert!(loaded.case_sensitive);
+    assert!(loaded.show_hidden);
+    assert_eq!(loaded.double_click_action, DoubleClickAction::OpenFolder);
+    assert!(!loaded.is_drive_enabled('G'));
+    assert!(loaded.is_drive_enabled('E'));
+    assert!(loaded.is_folder_excluded("node_modules"));
+
+    // Verify detached parallel scan respects excluded_folders!
+    let sim = tmp_dir("excl_scan_test");
+    std::fs::create_dir_all(sim.join("node_modules")).unwrap();
+    std::fs::write(sim.join("node_modules").join("secret.js"), b"skip").unwrap();
+    std::fs::create_dir_all(sim.join("src")).unwrap();
+    std::fs::write(sim.join("src").join("main.rs"), b"keep").unwrap();
+
+    let detached = scan_directory_tree_detached(
+        &sim,
+        VolumeKind::Apfs,
+        "Music Library",
+        123,
+        &loaded.excluded_folders,
+        None,
+    );
+    let mut idx = FileIndex::new();
+    let sum = commit_detached_scan(&mut idx, &detached);
+    assert_eq!(sum.entries_indexed, 2); // src + main.rs (node_modules skipped!)
+    assert!(idx.search("secret.js", SearchOptions::default(), None).ids.is_empty());
+    assert_eq!(idx.search("main.rs", SearchOptions::default(), None).ids.len(), 1);
+
+    let _ = std::fs::remove_dir_all(cfg_path.parent().unwrap());
+    let _ = std::fs::remove_dir_all(&sim);
+}
