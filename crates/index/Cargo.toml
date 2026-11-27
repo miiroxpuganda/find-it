@@ -1,0 +1,12 @@
+[package]
+name = "findit_index"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+description = "Ultra-fast in-memory filename index and instant query engine for Find It"
+
+[dependencies]
+
+[[bin]]
+name = "bench_index"
+path = "src/bin/bench_index.rs"

@@ -1,0 +1,9 @@
+[package]
+name = "findit_volumes"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+description = "Strictly read-only NTFS, APFS Reader, and exFAT/FAT32 volume indexers, PnP watcher, and cache"
+
+[dependencies]
+findit_index = { path = "../index" }

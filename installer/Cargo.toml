@@ -1,0 +1,19 @@
+[package]
+name = "findit_installer"
+version = "0.1.0"
+edition = "2024"
+license-file = "../LICENSE"
+description = "Single-file UAC installer and uninstaller for Find It"
+
+[[bin]]
+name = "FindIt-Setup"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

@@ -1,0 +1,45 @@
+name: Release Build (Windows Static CRT)
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Run unit & integration tests
+        run: cargo test --workspace
+
+      - name: Build release binaries and single-file installer
+        shell: pwsh
+        run: .\scripts\build_installer.ps1
+
+      - name: Generate SHA-256 checksums
+        working-directory: target\dist
+        shell: pwsh
+        run: |
+          Get-FileHash FindIt.exe, findit_service.exe, FindIt-Setup.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content SHA256SUMS.txt
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: findit-windows-x64
+          path: |
+            target/dist/FindIt.exe
+            target/dist/findit_service.exe
+            target/dist/FindIt-Setup.exe
+            target/dist/SHA256SUMS.txt

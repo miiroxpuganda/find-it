@@ -1,0 +1,14 @@
+[package]
+name = "findit_service"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+description = "Lightweight LocalSystem background indexing Windows Service for Find It"
+
+[[bin]]
+name = "findit_service"
+path = "src/main.rs"
+
+[dependencies]
+findit_index = { path = "../index" }
+findit_volumes = { path = "../volumes" }
