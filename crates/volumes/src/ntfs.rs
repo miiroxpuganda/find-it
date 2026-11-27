@@ -36,8 +36,8 @@ pub const USN_REASON_CLOSE: u32 = 0x8000_0000;
 /// Convert a Windows FILETIME (100-ns intervals since 1601-01-01 UTC) to Unix epoch nanoseconds.
 #[inline]
 pub fn filetime_to_unix_ns(ft: u64) -> u64 {
-    // 116,444,736,000 seconds between 1601-01-01 and 1970-01-01.
-    const EPOCH_DIFF_100NS: u64 = 116_444_736_000 * 10_000_000;
+    // 11,644,473,600 seconds between 1601-01-01 and 1970-01-01 (116,444,736,000,000,000 100-ns ticks).
+    const EPOCH_DIFF_100NS: u64 = 11_644_473_600 * 10_000_000;
     ft.saturating_sub(EPOCH_DIFF_100NS).saturating_mul(100)
 }
 

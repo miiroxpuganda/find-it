@@ -47,8 +47,12 @@ fn make_usn_buffer(next_cursor: i64, recs: &[Vec<u8>]) -> Vec<u8> {
 
 #[test]
 fn parse_and_ingest_out_of_order_ntfs_mft_records() {
-    // 2026-01-01T00:00:00Z in Windows FILETIME
-    let ft: u64 = (116_444_736_000u64 + 1_767_225_600u64) * 10_000_000u64;
+    // 2026-01-01T00:00:00Z in Windows FILETIME (11,644,473,600s + 1,767,225,600s) * 10^7
+    let ft: u64 = (11_644_473_600u64 + 1_767_225_600u64) * 10_000_000u64;
+    assert_eq!(
+        findit_volumes::ntfs::filetime_to_unix_ns(ft),
+        1_767_225_600u64 * 1_000_000_000u64
+    );
     // Notice child appears BEFORE parent in the MFT buffer (real MFT order!).
     let buf = make_usn_buffer(
         999,
@@ -77,7 +81,7 @@ fn parse_and_ingest_out_of_order_ntfs_mft_records() {
 
 #[test]
 fn apply_live_usn_create_rename_move_and_delete() {
-    let ft: u64 = (116_444_736_000u64 + 1_767_225_600u64) * 10_000_000u64;
+    let ft: u64 = (11_644_473_600u64 + 1_767_225_600u64) * 10_000_000u64;
     let init_buf = make_usn_buffer(
         100,
         &[

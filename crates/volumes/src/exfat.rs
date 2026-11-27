@@ -250,16 +250,16 @@ mod win_scan {
                 break;
             }
             pattern_w.clear();
-            let search_pattern = if dir_path.starts_with(r"\\?\") {
-                format!(r"{dir_path}\*")
-            } else {
+            let search_pattern = if dir_path.len() >= 240 && !dir_path.starts_with(r"\\?\") {
                 format!(r"\\?\{dir_path}\*")
+            } else {
+                format!(r"{dir_path}\*")
             };
             pattern_w.extend(search_pattern.encode_utf16());
             pattern_w.push(0);
 
             let mut data: Win32FindDataW = unsafe { std::mem::zeroed() };
-            let h = unsafe {
+            let mut h = unsafe {
                 FindFirstFileExW(
                     pattern_w.as_ptr(),
                     FIND_EX_INFO_BASIC,
@@ -269,6 +269,19 @@ mod win_scan {
                     FIND_FIRST_EX_LARGE_FETCH,
                 )
             };
+            if h.is_null() || h as isize == INVALID_HANDLE_VALUE {
+                // Retry with standard flags for virtual filesystems (e.g. WinFsp / network mounts).
+                h = unsafe {
+                    FindFirstFileExW(
+                        pattern_w.as_ptr(),
+                        0,
+                        &mut data,
+                        FIND_EX_SEARCH_NAME_MATCH,
+                        ptr::null_mut(),
+                        0,
+                    )
+                };
+            }
             if h.is_null() || h as isize == INVALID_HANDLE_VALUE {
                 continue;
             }
@@ -379,16 +392,16 @@ mod win_scan {
 
             // Use extended-length `\\?\` prefix for long paths (>260 chars) safely.
             pattern_w.clear();
-            let search_pattern = if dir_path.starts_with(r"\\?\") {
-                format!(r"{dir_path}\*")
-            } else {
+            let search_pattern = if dir_path.len() >= 240 && !dir_path.starts_with(r"\\?\") {
                 format!(r"\\?\{dir_path}\*")
+            } else {
+                format!(r"{dir_path}\*")
             };
             pattern_w.extend(search_pattern.encode_utf16());
             pattern_w.push(0);
 
             let mut data: Win32FindDataW = unsafe { std::mem::zeroed() };
-            let h = unsafe {
+            let mut h = unsafe {
                 FindFirstFileExW(
                     pattern_w.as_ptr(),
                     FIND_EX_INFO_BASIC,
@@ -398,6 +411,19 @@ mod win_scan {
                     FIND_FIRST_EX_LARGE_FETCH,
                 )
             };
+            if h.is_null() || h as isize == INVALID_HANDLE_VALUE {
+                // Retry with standard flags for virtual filesystems (e.g. WinFsp / network mounts).
+                h = unsafe {
+                    FindFirstFileExW(
+                        pattern_w.as_ptr(),
+                        0,
+                        &mut data,
+                        FIND_EX_SEARCH_NAME_MATCH,
+                        ptr::null_mut(),
+                        0,
+                    )
+                };
+            }
             if h.is_null() || h as isize == INVALID_HANDLE_VALUE {
                 continue;
             }

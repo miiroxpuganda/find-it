@@ -131,7 +131,7 @@ impl Default for AppSettings {
             show_date_col: true,
             match_path: false,
             case_sensitive: false,
-            show_hidden: false,
+            show_hidden: true,
             auto_index_removable: true,
             excluded_drives: HashSet::new(),
             excluded_folders: vec![

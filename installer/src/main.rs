@@ -1,11 +1,8 @@
 //! `FindIt-Setup.exe` — Single-file self-contained installer & uninstaller for Find It.
 //!
-//! Embeds static-CRT `FindIt.exe`, `findit_service.exe`, and `LICENSE`.
-//! - Install: copies to `C:\Program Files\Find It\`, registers & starts `FindItService`
-//!   (`LocalSystem`, auto-start on boot), adds login tray startup (`FindIt.exe --minimized`),
-//!   and registers Add/Remove Programs uninstall entry.
-//! - Uninstall (`--uninstall`): stops & removes service, removes startup/uninstall keys,
-//!   and removes installed files cleanly.
+//! Uses native Win32 Service Control Manager APIs (`CreateServiceW`, `StartServiceW`,
+//! `ControlService`, `DeleteService`) so `FindItService` always registers and starts
+//! reliably with zero `sc.exe` quoting bugs.
 
 #![windows_subsystem = "windows"]
 
@@ -20,6 +17,8 @@ const EMBED_LICENSE: &[u8] = include_bytes!("../../LICENSE");
 
 const INSTALL_DIR: &str = r"C:\Program Files\Find It";
 const SERVICE_NAME: &str = "FindItService";
+const SERVICE_DISPLAY: &str = "Find It Indexing Service";
+const SERVICE_DESC: &str = "Read-only instant file indexing service for NTFS, APFS, HFS+, and exFAT drives.";
 
 const MB_OK: u32 = 0x0000_0000;
 const MB_YESNO: u32 = 0x0000_0004;
@@ -29,9 +28,80 @@ const MB_ICONQUESTION: u32 = 0x0000_0020;
 const IDYES: i32 = 6;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+const SC_MANAGER_ALL_ACCESS: u32 = 0x000F_003F;
+const SERVICE_ALL_ACCESS: u32 = 0x000F_01FF;
+const SERVICE_WIN32_OWN_PROCESS: u32 = 0x0000_0010;
+const SERVICE_AUTO_START: u32 = 0x0000_0002;
+const SERVICE_ERROR_NORMAL: u32 = 0x0000_0001;
+const SERVICE_CONTROL_STOP: u32 = 0x0000_0001;
+const SERVICE_CONFIG_DESCRIPTION: u32 = 1;
+const SERVICE_RUNNING: u32 = 4;
+
+#[repr(C)]
+#[derive(Default)]
+struct ServiceStatus {
+    dw_service_type: u32,
+    dw_current_state: u32,
+    dw_controls_accepted: u32,
+    dw_win32_exit_code: u32,
+    dw_service_specific_exit_code: u32,
+    dw_check_point: u32,
+    dw_wait_hint: u32,
+}
+
+#[repr(C)]
+struct ServiceDescriptionW {
+    lp_description: *mut u16,
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, utype: u32) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetLastError() -> u32;
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn OpenSCManagerW(lpMachineName: *const u16, lpDatabaseName: *const u16, dwDesiredAccess: u32) -> *mut c_void;
+    fn OpenServiceW(hSCManager: *mut c_void, lpServiceName: *const u16, dwDesiredAccess: u32) -> *mut c_void;
+    fn CreateServiceW(
+        hSCManager: *mut c_void,
+        lpServiceName: *const u16,
+        lpDisplayName: *const u16,
+        dwDesiredAccess: u32,
+        dwServiceType: u32,
+        dwStartType: u32,
+        dwErrorControl: u32,
+        lpBinaryPathName: *const u16,
+        lpLoadOrderGroup: *const u16,
+        lpdwTagId: *mut u32,
+        lpDependencies: *const u16,
+        lpServiceStartName: *const u16,
+        lpPassword: *const u16,
+    ) -> *mut c_void;
+    fn ChangeServiceConfigW(
+        hService: *mut c_void,
+        dwServiceType: u32,
+        dwStartType: u32,
+        dwErrorControl: u32,
+        lpBinaryPathName: *const u16,
+        lpLoadOrderGroup: *const u16,
+        lpdwTagId: *mut u32,
+        lpDependencies: *const u16,
+        lpServiceStartName: *const u16,
+        lpPassword: *const u16,
+        lpDisplayName: *const u16,
+    ) -> i32;
+    fn ChangeServiceConfig2W(hService: *mut c_void, dwInfoLevel: u32, lpInfo: *const c_void) -> i32;
+    fn StartServiceW(hService: *mut c_void, dwNumServiceArgs: u32, lpServiceArgVectors: *const *const u16) -> i32;
+    fn ControlService(hService: *mut c_void, dwControl: u32, lpServiceStatus: *mut ServiceStatus) -> i32;
+    fn QueryServiceStatus(hService: *mut c_void, lpServiceStatus: *mut ServiceStatus) -> i32;
+    fn DeleteService(hService: *mut c_void) -> i32;
+    fn CloseServiceHandle(hSCObject: *mut c_void) -> i32;
 }
 
 fn wide_z(s: &str) -> Vec<u16> {
@@ -51,11 +121,132 @@ fn run_hidden(exe: &str, args: &[&str]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+fn stop_and_optionally_delete_service(delete: bool) {
+    unsafe {
+        let scm = OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_ALL_ACCESS);
+        if scm.is_null() {
+            return;
+        }
+        let name = wide_z(SERVICE_NAME);
+        let svc = OpenServiceW(scm, name.as_ptr(), SERVICE_ALL_ACCESS);
+        if !svc.is_null() {
+            let mut st = ServiceStatus::default();
+            ControlService(svc, SERVICE_CONTROL_STOP, &mut st);
+            for _ in 0..20 {
+                if QueryServiceStatus(svc, &mut st) != 0 && st.dw_current_state == 1 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            if delete {
+                DeleteService(svc);
+            }
+            CloseServiceHandle(svc);
+        }
+        CloseServiceHandle(scm);
+    }
+}
+
 fn stop_existing() {
-    let _ = run_hidden("sc.exe", &["stop", SERVICE_NAME]);
+    stop_and_optionally_delete_service(false);
     let _ = run_hidden("taskkill.exe", &["/F", "/IM", "FindIt.exe"]);
     let _ = run_hidden("taskkill.exe", &["/F", "/IM", "findit_service.exe"]);
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+}
+
+fn register_and_start_service(svc_path: &Path) -> Result<(), String> {
+    let bin_path = format!("\"{}\"", svc_path.display());
+    let name_w = wide_z(SERVICE_NAME);
+    let disp_w = wide_z(SERVICE_DISPLAY);
+    let bin_w = wide_z(&bin_path);
+    let mut desc_w = wide_z(SERVICE_DESC);
+
+    unsafe {
+        let scm = OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_ALL_ACCESS);
+        if scm.is_null() {
+            return Err(format!("OpenSCManagerW failed (Win32 error {})", GetLastError()));
+        }
+
+        // Reuse existing service handle if present (clean update), otherwise create fresh.
+        let mut svc = OpenServiceW(scm, name_w.as_ptr(), SERVICE_ALL_ACCESS);
+        if !svc.is_null() {
+            let ok = ChangeServiceConfigW(
+                svc,
+                SERVICE_WIN32_OWN_PROCESS,
+                SERVICE_AUTO_START,
+                SERVICE_ERROR_NORMAL,
+                bin_w.as_ptr(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                disp_w.as_ptr(),
+            );
+            if ok == 0 {
+                let err = GetLastError();
+                CloseServiceHandle(svc);
+                CloseServiceHandle(scm);
+                return Err(format!("ChangeServiceConfigW failed (Win32 error {err})"));
+            }
+        } else {
+            svc = CreateServiceW(
+                scm,
+                name_w.as_ptr(),
+                disp_w.as_ptr(),
+                SERVICE_ALL_ACCESS,
+                SERVICE_WIN32_OWN_PROCESS,
+                SERVICE_AUTO_START,
+                SERVICE_ERROR_NORMAL,
+                bin_w.as_ptr(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(), // LocalSystem
+                ptr::null(),
+            );
+            if svc.is_null() {
+                let err = GetLastError();
+                CloseServiceHandle(scm);
+                return Err(format!("CreateServiceW failed (Win32 error {err})"));
+            }
+        }
+
+        let sd = ServiceDescriptionW {
+            lp_description: desc_w.as_mut_ptr(),
+        };
+        ChangeServiceConfig2W(svc, SERVICE_CONFIG_DESCRIPTION, (&sd as *const ServiceDescriptionW).cast());
+
+        let start_ok = StartServiceW(svc, 0, ptr::null());
+        if start_ok == 0 {
+            let err = GetLastError();
+            // 1056 = ERROR_SERVICE_ALREADY_RUNNING
+            if err != 1056 {
+                CloseServiceHandle(svc);
+                CloseServiceHandle(scm);
+                return Err(format!("StartServiceW failed (Win32 error {err})"));
+            }
+        }
+
+        // Wait up to 4s for SERVICE_RUNNING confirmation.
+        let mut running = false;
+        let mut st = ServiceStatus::default();
+        for _ in 0..25 {
+            if QueryServiceStatus(svc, &mut st) != 0 && st.dw_current_state == SERVICE_RUNNING {
+                running = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+
+        CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+
+        if !running {
+            return Err("FindItService did not reach RUNNING state within 4 seconds.".to_string());
+        }
+    }
+    Ok(())
 }
 
 fn do_install() -> Result<(), String> {
@@ -80,35 +271,8 @@ fn do_install() -> Result<(), String> {
         let _ = std::fs::copy(&self_exe, &uninst_path);
     }
 
-    // Register & start LocalSystem Windows Service (auto-start on boot, zero UAC popups).
-    let _ = run_hidden("sc.exe", &["delete", SERVICE_NAME]);
-    std::thread::sleep(std::time::Duration::from_millis(250));
-    let binpath_arg = format!("binPath= \"{}\"", svc_path.display());
-    if !run_hidden(
-        "sc.exe",
-        &[
-            "create",
-            SERVICE_NAME,
-            &binpath_arg,
-            "start=",
-            "auto",
-            "DisplayName=",
-            "Find It Indexing Service",
-        ],
-    ) {
-        return Err("Failed to register FindItService with Windows SCM.".to_string());
-    }
-    let _ = run_hidden(
-        "sc.exe",
-        &[
-            "description",
-            SERVICE_NAME,
-            "Read-only instant file indexing service for NTFS, APFS, HFS+, and exFAT drives.",
-        ],
-    );
-    let _ = run_hidden("sc.exe", &["start", SERVICE_NAME]);
+    register_and_start_service(&svc_path)?;
 
-    // Auto-start tray app on user login (`--minimized`).
     let run_val = format!("\"{}\" --minimized", app_path.display());
     let _ = run_hidden(
         "reg.exe",
@@ -125,7 +289,6 @@ fn do_install() -> Result<(), String> {
         ],
     );
 
-    // Add/Remove Programs uninstall registration.
     let uninst_key = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\FindIt";
     let uninst_cmd = format!("\"{}\" --uninstall", uninst_path.display());
     let _ = run_hidden("reg.exe", &["add", uninst_key, "/v", "DisplayName", "/t", "REG_SZ", "/d", "Find It — Instant File Search", "/f"]);
@@ -136,7 +299,6 @@ fn do_install() -> Result<(), String> {
     let _ = run_hidden("reg.exe", &["add", uninst_key, "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f"]);
     let _ = run_hidden("reg.exe", &["add", uninst_key, "/v", "NoRepair", "/t", "REG_DWORD", "/d", "1", "/f"]);
 
-    // Create Start Menu shortcut via PowerShell WScript.Shell COM.
     let ps_cmd = format!(
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Find It.lnk'); $s.TargetPath='{}'; $s.WorkingDirectory='{}'; $s.Save()",
         app_path.display(),
@@ -144,14 +306,13 @@ fn do_install() -> Result<(), String> {
     );
     let _ = run_hidden("powershell.exe", &["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd]);
 
-    // Launch FindIt.exe immediately.
     let _ = Command::new(&app_path).spawn();
     Ok(())
 }
 
 fn do_uninstall() -> Result<(), String> {
     stop_existing();
-    let _ = run_hidden("sc.exe", &["delete", SERVICE_NAME]);
+    stop_and_optionally_delete_service(true);
     let _ = run_hidden(
         "reg.exe",
         &[
@@ -217,7 +378,7 @@ fn main() {
     if !quiet
         && msgbox(
             "Install Find It",
-            "Install Find It to C:\\Program Files\\Find It\\\n\n• Registers FindItService (read-only, auto-start on boot)\n• Starts Find It in the System Tray (hotkey: Alt+Space)\n• Free for personal & non-commercial use only\n\nProceed with installation?",
+            "Install Find It to C:\\Program Files\\Find It\\\n\n• Registers & starts FindItService (read-only, auto-start on boot)\n• Starts Find It in the System Tray (hotkey: Alt+Space)\n• Free for personal & non-commercial use only\n\nProceed with installation?",
             MB_YESNO | MB_ICONQUESTION,
         ) != IDYES
     {
@@ -229,7 +390,7 @@ fn main() {
             if !quiet {
                 msgbox(
                     "Find It Installed",
-                    "Find It is installed and running!\n\nPress Alt+Space anytime to search all NTFS, APFS, HFS+, and USB drives.",
+                    "Find It and FindItService are installed and running!\n\nPress Alt+Space anytime to search all NTFS, APFS, HFS+, and USB drives.",
                     MB_OK | MB_ICONINFORMATION,
                 );
             }
